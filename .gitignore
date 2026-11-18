@@ -32,3 +32,4 @@ target/
 ### Environment & local secrets ###
 .env
 *.log
+data/
