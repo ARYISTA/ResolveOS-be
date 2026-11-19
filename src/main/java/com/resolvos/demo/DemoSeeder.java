@@ -18,13 +18,15 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
@@ -37,6 +39,7 @@ import java.util.UUID;
 public class DemoSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DemoSeeder.class);
+    private static final LocalDate DEMO_ANCHOR_DATE = LocalDate.of(2026, 10, 23);
 
     private final TenantRepository tenantRepository;
     private final TenantSettingsRepository settingsRepository;
@@ -44,23 +47,25 @@ public class DemoSeeder implements ApplicationRunner {
     private final CustomerRepository customerRepository;
     private final TransactionRepository transactionRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TransactionTemplate transactionTemplate;
 
     public DemoSeeder(TenantRepository tenantRepository,
                       TenantSettingsRepository settingsRepository,
                       UserRepository userRepository,
                       CustomerRepository customerRepository,
                       TransactionRepository transactionRepository,
-                      PasswordEncoder passwordEncoder) {
+                      PasswordEncoder passwordEncoder,
+                      PlatformTransactionManager transactionManager) {
         this.tenantRepository = tenantRepository;
         this.settingsRepository = settingsRepository;
         this.userRepository = userRepository;
         this.customerRepository = customerRepository;
         this.transactionRepository = transactionRepository;
         this.passwordEncoder = passwordEncoder;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     @Override
-    @Transactional
     public void run(ApplicationArguments args) {
         if (tenantRepository.count() == 0) {
             log.info("Demo profile active and database empty: seeding demo data...");
@@ -69,87 +74,109 @@ public class DemoSeeder implements ApplicationRunner {
         }
     }
 
-    @Transactional
     public void reset() {
         log.info("Resetting demo data...");
-        transactionRepository.deleteAllInBatch();
-        customerRepository.deleteAllInBatch();
-        userRepository.deleteAllInBatch();
-        settingsRepository.deleteAllInBatch();
-        tenantRepository.deleteAllInBatch();
+        List<UUID> tenantIds = tenantRepository.findAll().stream().map(Tenant::getId).toList();
+        for (UUID tenantId : tenantIds) {
+            runInTenantTx(tenantId, () -> {
+                transactionRepository.deleteAllInBatch();
+                customerRepository.deleteAllInBatch();
+                settingsRepository.deleteAllInBatch();
+            });
+        }
+        transactionTemplate.executeWithoutResult(status -> {
+            userRepository.deleteAllInBatch();
+            tenantRepository.deleteAllInBatch();
+        });
 
         seed();
         log.info("Demo data reset completed.");
     }
 
-    @Transactional
     public void seed() {
         String encodedPassword = passwordEncoder.encode("password123");
 
         // 1. Super Admin (Global, no tenant)
-        userRepository.save(new User(
+        transactionTemplate.executeWithoutResult(status -> userRepository.save(new User(
                 UUID.nameUUIDFromBytes("user:superadmin".getBytes(StandardCharsets.UTF_8)),
                 null,
                 "superadmin@resolvos.com",
                 encodedPassword,
                 Role.SUPER_ADMIN,
                 "Super Admin"
-        ));
+        )));
 
         // 2. BANKING
-        Tenant meridian = createTenant("meridian-bank", "Meridian Bank", "BANKING",
-                "5000", "25000", "100000", "0.700");
-        createTenantUsers(meridian, "meridian.com", encodedPassword);
-        seedBankingData(meridian.getId());
+        seedTenant("meridian-bank", "Meridian Bank", "BANKING",
+                "5000", "25000", "100000", "0.700", "meridian.com", encodedPassword,
+                this::seedBankingData);
 
-        Tenant northwind = createTenant("northwind-cards", "Northwind Cards", "BANKING",
-                "3000", "20000", "75000", "0.700");
-        createTenantUsers(northwind, "northwind.com", encodedPassword);
+        seedTenant("northwind-cards", "Northwind Cards", "BANKING",
+                "3000", "20000", "75000", "0.700", "northwind.com", encodedPassword,
+                null);
 
         // 3. ECOMMERCE
-        Tenant shopkart = createTenant("shopkart", "ShopKart", "ECOMMERCE",
-                "3000", "15000", "50000", "0.700");
-        createTenantUsers(shopkart, "shopkart.com", encodedPassword);
-        seedEcommerceData(shopkart.getId());
+        seedTenant("shopkart", "ShopKart", "ECOMMERCE",
+                "3000", "15000", "50000", "0.700", "shopkart.com", encodedPassword,
+                this::seedEcommerceData);
 
-        Tenant urbancart = createTenant("urbancart", "UrbanCart", "ECOMMERCE",
-                "4000", "20000", "60000", "0.700");
-        createTenantUsers(urbancart, "urbancart.com", encodedPassword);
+        seedTenant("urbancart", "UrbanCart", "ECOMMERCE",
+                "4000", "20000", "60000", "0.700", "urbancart.com", encodedPassword,
+                null);
 
         // 4. INSURANCE
-        Tenant safeguard = createTenant("safeguard-life", "SafeGuard Life", "INSURANCE",
-                "10000", "50000", "200000", "0.700");
-        createTenantUsers(safeguard, "safeguard.com", encodedPassword);
-        seedInsuranceData(safeguard.getId());
+        seedTenant("safeguard-life", "SafeGuard Life", "INSURANCE",
+                "10000", "50000", "200000", "0.700", "safeguard.com", encodedPassword,
+                this::seedInsuranceData);
 
-        Tenant horizon = createTenant("horizon-general", "Horizon General", "INSURANCE",
-                "8000", "40000", "150000", "0.700");
-        createTenantUsers(horizon, "horizon.com", encodedPassword);
+        seedTenant("horizon-general", "Horizon General", "INSURANCE",
+                "8000", "40000", "150000", "0.700", "horizon.com", encodedPassword,
+                null);
 
         // 5. SUBSCRIPTIONS
-        Tenant streambox = createTenant("streambox", "StreamBox", "SUBSCRIPTIONS",
-                "2000", "10000", "20000", "0.700");
-        createTenantUsers(streambox, "streambox.com", encodedPassword);
-        seedSubscriptionsData(streambox.getId());
+        seedTenant("streambox", "StreamBox", "SUBSCRIPTIONS",
+                "2000", "10000", "20000", "0.700", "streambox.com", encodedPassword,
+                this::seedSubscriptionsData);
 
-        Tenant clouddesk = createTenant("clouddesk", "CloudDesk SaaS", "SUBSCRIPTIONS",
-                "5000", "30000", "60000", "0.700");
-        createTenantUsers(clouddesk, "clouddesk.com", encodedPassword);
+        seedTenant("clouddesk", "CloudDesk SaaS", "SUBSCRIPTIONS",
+                "5000", "30000", "60000", "0.700", "clouddesk.com", encodedPassword,
+                null);
 
         // 6. TRAVEL
-        Tenant skyway = createTenant("skyway", "SkyWay Travels", "TRAVEL",
-                "5000", "30000", "100000", "0.700");
-        createTenantUsers(skyway, "skyway.com", encodedPassword);
-        seedTravelData(skyway.getId());
+        seedTenant("skyway", "SkyWay Travels", "TRAVEL",
+                "5000", "30000", "100000", "0.700", "skyway.com", encodedPassword,
+                this::seedTravelData);
 
-        Tenant railmate = createTenant("railmate", "RailMate", "TRAVEL",
-                "3000", "15000", "50000", "0.700");
-        createTenantUsers(railmate, "railmate.com", encodedPassword);
+        seedTenant("railmate", "RailMate", "TRAVEL",
+                "3000", "15000", "50000", "0.700", "railmate.com", encodedPassword,
+                null);
     }
 
-    private Tenant createTenant(String slug, String name, String domain,
-                                String autoApprove, String hitl, String maxRefund, String minConf) {
+    private void seedTenant(String slug, String name, String domain,
+                            String autoApprove, String hitl, String maxRefund, String minConf,
+                            String emailDomain, String encodedPassword,
+                            java.util.function.Consumer<UUID> dataSeeder) {
         UUID id = UUID.nameUUIDFromBytes(("tenant:" + slug).getBytes(StandardCharsets.UTF_8));
+        runInTenantTx(id, () -> {
+            Tenant tenant = createTenant(id, slug, name, domain, autoApprove, hitl, maxRefund, minConf);
+            createTenantUsers(tenant, emailDomain, encodedPassword);
+            if (dataSeeder != null) {
+                dataSeeder.accept(id);
+            }
+        });
+    }
+
+    private void runInTenantTx(UUID tenantId, Runnable action) {
+        com.resolvos.tenant.TenantContext.setTenantId(tenantId.toString());
+        try {
+            transactionTemplate.executeWithoutResult(status -> action.run());
+        } finally {
+            com.resolvos.tenant.TenantContext.clear();
+        }
+    }
+
+    private Tenant createTenant(UUID id, String slug, String name, String domain,
+                                String autoApprove, String hitl, String maxRefund, String minConf) {
         Tenant tenant = new Tenant(id, slug, name, domain);
         tenantRepository.save(tenant);
 
@@ -313,6 +340,7 @@ public class DemoSeeder implements ApplicationRunner {
     }
 
     private Instant parseDate(String yyyyMmDd) {
-        return LocalDate.parse(yyyyMmDd).atStartOfDay(ZoneOffset.UTC).toInstant();
+        long daysBeforeAnchor = ChronoUnit.DAYS.between(LocalDate.parse(yyyyMmDd), DEMO_ANCHOR_DATE);
+        return LocalDate.now(ZoneOffset.UTC).minusDays(daysBeforeAnchor).atStartOfDay(ZoneOffset.UTC).toInstant();
     }
 }
