@@ -11,6 +11,8 @@ import com.resolvos.tenant.TenantContext;
 import com.resolvos.tenant.TenantRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -84,8 +86,8 @@ public class PolicyService {
         PolicyVersion pv = new PolicyVersion(UUID.randomUUID(), policyId, version, filePath);
         versionRepository.save(pv);
 
-        // Async ingestion
-        ingestionService.ingestAsync(tenantId, policyId, version, name.trim(), bytes);
+        // Async ingestion after commit so policy_versions row is visible on async thread
+        scheduleIngestionAfterCommit(tenantId, policyId, version, name.trim(), bytes);
 
         return new IngestionResponse(policyId, version, "PENDING");
     }
@@ -123,9 +125,22 @@ public class PolicyService {
         PolicyVersion pv = new PolicyVersion(UUID.randomUUID(), policyId, nextVersion, filePath);
         versionRepository.save(pv);
 
-        ingestionService.ingestAsync(tenantId, policyId, nextVersion, policy.getName(), bytes);
+        scheduleIngestionAfterCommit(tenantId, policyId, nextVersion, policy.getName(), bytes);
 
         return new IngestionResponse(policyId, nextVersion, "PENDING");
+    }
+
+    private void scheduleIngestionAfterCommit(UUID tenantId, UUID policyId, int version, String name, byte[] bytes) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    ingestionService.ingestAsync(tenantId, policyId, version, name, bytes);
+                }
+            });
+        } else {
+            ingestionService.ingestAsync(tenantId, policyId, version, name, bytes);
+        }
     }
 
     @Transactional(readOnly = true)
