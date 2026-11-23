@@ -64,6 +64,12 @@ resolvos:
     base-url: ${EMBEDDING_BASE_URL:http://localhost:8000/v1}
   storage:
     base-dir: ${POLICY_STORAGE_DIR:./data/policies}
+  grpc:
+    engine-target: ${GRPC_ENGINE_TARGET:localhost:50051}
+    deadline-seconds: ${GRPC_ENGINE_DEADLINE_SECONDS:60}
+
+# Disable fixed gRPC port unless the 'grpc' profile activates BackendCallbackGrpcService
+spring.grpc.server.port: 0
 
 # ─── Actuator ─────────────────────────────────────────────────────────────────
 management:
