@@ -1,5 +1,13 @@
-# ─── gRPC profile — empty adapters (placeholder) ────────────────────────────
+# ─── gRPC profile — live Python LangGraph engine + Spring BackendCallback server ──
 spring:
   config:
     activate:
       on-profile: grpc
+  grpc:
+    server:
+      port: ${GRPC_CALLBACK_PORT:9090}
+
+resolvos:
+  grpc:
+    engine-target: ${GRPC_ENGINE_TARGET:localhost:50051}
+    deadline-seconds: ${GRPC_ENGINE_DEADLINE_SECONDS:60}
