@@ -45,9 +45,9 @@ ResolvOS is an enterprise-grade autonomous dispute and case resolution platform 
 | Layer | Technology |
 |---|---|
 | **Runtime & Language** | Java 21 LTS (Adoptium OpenJDK) |
-| **Framework** | Spring Boot 3.4.x (Web, Security, Data JPA, WebSocket) |
+| **Framework** | Spring Boot 4.1.1 (Web, Security, Data JPA, WebSocket, Spring gRPC 1.1) |
 | **Database** | PostgreSQL 16 with `pgvector` (`pgvector/pgvector:pg16`) |
-| **Database Migration** | Flyway 10 (V1 through V8 migrations) |
+| **Database Migration** | Flyway 12 (V1 through V8 migrations) |
 | **Security & Auth** | Spring Security with stateless JWT (HMAC-SHA256) |
 | **Inter-Service Protocol**| gRPC & Protocol Buffers (`proto3`) |
 | **Realtime** | Native Spring TextWebSocketHandler with ConcurrentMap session routing |
@@ -74,7 +74,7 @@ Run the Spring Boot application locally:
 ```bash
 mvn spring-boot:run
 ```
-By default, the server starts on `http://localhost:8080` with the `sim` profile active and Flyway migrations applied automatically.
+By default, the server starts on `http://localhost:8080` with no profile active, which wires the simulated engine (`SimulatedEngineGateway`, active for any non-`grpc` profile), and Flyway migrations are applied automatically.
 
 To run with the gRPC engine profile:
 ```bash
@@ -85,15 +85,20 @@ mvn spring-boot:run -Dspring-boot.run.profiles=grpc
 
 ## 🧪 Running the Test Suite
 
-The test suite runs 100% against real PostgreSQL 16 + pgvector instances using **Testcontainers**. No mocks or in-memory H2 databases are used, ensuring identical production behavior for RLS policies, vector indices, and row-level locks.
+Integration tests run against a real PostgreSQL 16 + pgvector instance using **Testcontainers** (no H2), so vector indices, row-level locks and RLS policies are exercised by the real database engine.
 
-Run all tests:
+> **Known limitation:** the test datasource currently connects as the database owner (`resolvos_owner`). RLS is enforced in tests only on code paths that set a tenant context (which switches to `resolvos_app` via `SET LOCAL ROLE`); paths without a tenant context bypass RLS in tests but not in a correctly configured deployment. Running the code under test as `resolvos_app` is planned work.
+
+Run all tests (Docker must be running):
 ```bash
-mvn clean test
+mvn clean verify
 ```
 
+CI runs the same command on every push and pull request (`.github/workflows/ci.yml`).
+
 ### Key Integration Tests:
-- `TenantRlsIntegrationTest`: Verifies cross-tenant data leakage prevention and RLS enforcement.
+- `ProfileBootIntegrationTest`: Boots the full application under `dev`, `sim`, `demo`, `grpc` and `demo,grpc`, and asserts which engine path (simulated vs live gRPC) is wired.
+- `TenantIsolationTest` / `CustomerIsolationTest`: Verify cross-tenant isolation under RLS with a tenant context set.
 - `ConcurrencyIntegrationTest`: Verifies 10 concurrent refund/resolve attempts produce exactly 1 refund row.
 - `AuditAppendOnlyIntegrationTest`: Verifies `UPDATE` and `DELETE` on `audit_logs` are rejected for `resolvos_app`.
 - `CaseSequenceAndReconnectIntegrationTest`: Verifies monotonic sequence numbers and reconnect snapshot deduplication.
