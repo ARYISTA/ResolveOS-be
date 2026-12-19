@@ -41,5 +41,8 @@ public abstract class AbstractIntegrationTest {
         registry.add("FRONTEND_ORIGIN", () -> "http://localhost:3000");
         registry.add("POSTGRES_USER", () -> "resolvos_owner");
         registry.add("POSTGRES_PASSWORD", () -> "test_password");
+        // Tests call OutboxPoller by hand; a background poll would race them for the same events.
+        // SchedulingConfigTest checks that scheduling stays on by default.
+        registry.add("resolvos.outbox.scheduling.enabled", () -> "false");
     }
 }
