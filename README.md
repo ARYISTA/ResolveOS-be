@@ -89,6 +89,10 @@ Integration tests run against a real PostgreSQL 16 + pgvector instance using **T
 
 > **Known limitation:** the test datasource currently connects as the database owner (`resolvos_owner`). RLS is enforced in tests only on code paths that set a tenant context (which switches to `resolvos_app` via `SET LOCAL ROLE`); paths without a tenant context bypass RLS in tests but not in a correctly configured deployment. Running the code under test as `resolvos_app` is planned work.
 
+> **Background scheduling in tests:** integration tests set `resolvos.outbox.scheduling.enabled=false` and call `OutboxPoller` by hand, because a background poll would race them for the same events. It defaults to `true` and must stay on in deployments: it drives the outbox poller and the WebSocket keep-alive pings.
+
+> **Known issue (separate work):** `OutboxPoller` does not claim events atomically. Its `@Transactional` methods are self-invoked, so the `FOR UPDATE SKIP LOCKED` lock is released before processing, and two backend instances could dispatch the same event twice. Run a single instance until atomic claiming is implemented. The test setting above does not fix this.
+
 Run all tests (Docker must be running):
 ```bash
 mvn clean verify
@@ -98,6 +102,7 @@ CI runs the same command on every push and pull request (`.github/workflows/ci.y
 
 ### Key Integration Tests:
 - `ProfileBootIntegrationTest`: Boots the full application under `dev`, `sim`, `demo`, `grpc` and `demo,grpc`, and asserts which engine path (simulated vs live gRPC) is wired.
+- `SchedulingConfigTest`: Verifies background outbox polling is on by default in every profile, and off only when explicitly disabled (no database needed).
 - `TenantIsolationTest` / `CustomerIsolationTest`: Verify cross-tenant isolation under RLS with a tenant context set.
 - `ConcurrencyIntegrationTest`: Verifies 10 concurrent refund/resolve attempts produce exactly 1 refund row.
 - `AuditAppendOnlyIntegrationTest`: Verifies `UPDATE` and `DELETE` on `audit_logs` are rejected for `resolvos_app`.
