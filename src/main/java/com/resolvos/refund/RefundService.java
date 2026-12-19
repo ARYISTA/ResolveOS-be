@@ -22,6 +22,7 @@ public class RefundService {
 
     private final RefundRepository refundRepository;
     private final PaymentGateway paymentGateway;
+    private final RefundLimitService refundLimitService;
     private final AuditService auditService;
     private final JdbcTemplate jdbcTemplate;
 
@@ -35,10 +36,12 @@ public class RefundService {
 
     public RefundService(RefundRepository refundRepository,
                          PaymentGateway paymentGateway,
+                         RefundLimitService refundLimitService,
                          AuditService auditService,
                          JdbcTemplate jdbcTemplate) {
         this.refundRepository = refundRepository;
         this.paymentGateway = paymentGateway;
+        this.refundLimitService = refundLimitService;
         this.auditService = auditService;
         this.jdbcTemplate = jdbcTemplate;
     }
@@ -60,6 +63,9 @@ public class RefundService {
 
         // Independent validation: verify stored ALLOW verdict or approved human review
         verifyAuthorization(ticketId, amount);
+
+        // Customer and transaction are locked before the refund row, in every refund
+        RefundLimitService.RefundScope scope = refundLimitService.lock(tenantId, ticketId);
 
         String idempotencyKey = "refund:" + ticketId;
 
@@ -87,6 +93,9 @@ public class RefundService {
             return new RefundExecutionResult(refundId, ticketId, rowAmount, existingGatewayRef, currentStatus);
         }
 
+        // Throws before any payment if a cumulative limit would be exceeded
+        refundLimitService.check(scope, amount);
+
         // Call payment gateway
         PaymentGateway.PaymentResult result = paymentGateway.processRefund(tenantId, ticketId, amount, idempotencyKey);
 
@@ -102,7 +111,7 @@ public class RefundService {
             throw ApiException.unprocessable("Refund execution failed: " + result.errorMessage());
         }
 
-        jdbcTemplate.update("UPDATE refunds SET status = 'SUCCESS', gateway_ref = ? WHERE id = ?", result.gatewayRef(), refundId);
+        jdbcTemplate.update("UPDATE refunds SET status = 'SUCCESS', amount = ?, gateway_ref = ? WHERE id = ?", amount, result.gatewayRef(), refundId);
 
         auditService.logEvent(
                 tenantId, ticketId, "System", "SYSTEM",

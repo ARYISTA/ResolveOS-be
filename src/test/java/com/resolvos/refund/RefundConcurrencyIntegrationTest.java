@@ -62,24 +62,14 @@ class RefundConcurrencyIntegrationTest extends AbstractIntegrationTest {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(CALLERS);
     private UUID tenantId;
-    private UUID customerId;
-    private UUID transactionId;
 
     private record Outcome(RefundExecutionResult result, String error) {}
 
     @BeforeEach
     void setUp() {
         tenantId = UUID.randomUUID();
-        customerId = UUID.randomUUID();
-        transactionId = UUID.randomUUID();
         jdbc.update("INSERT INTO tenants (id, slug, name, domain, created_at) VALUES (?, ?, ?, ?, now())",
                 tenantId, "refund-race-" + tenantId, "Refund Race Tenant", "banking");
-        jdbc.update("INSERT INTO customers (id, tenant_id, name, tier, history_count, created_at) VALUES (?, ?, ?, ?, ?, now())",
-                customerId, tenantId, "Race Customer", "Standard", 1);
-        jdbc.update("""
-            INSERT INTO transactions (id, tenant_id, customer_id, type, amount, status, merchant_or_product, occurred_at, force_gateway_failure, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, now(), false, now())
-            """, transactionId, tenantId, customerId, "UPI", new BigDecimal("5000.00"), "Settled", "TestMerchant");
     }
 
     @AfterEach
@@ -200,8 +190,17 @@ class RefundConcurrencyIntegrationTest extends AbstractIntegrationTest {
         return thrown.toString();
     }
 
+    /** Each ticket gets its own customer and transaction, so cumulative refund limits never apply. */
     private UUID seedAuthorizedTicket() {
         UUID ticketId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        UUID transactionId = UUID.randomUUID();
+        jdbc.update("INSERT INTO customers (id, tenant_id, name, tier, history_count, created_at) VALUES (?, ?, ?, ?, ?, now())",
+                customerId, tenantId, "Race Customer", "Standard", 1);
+        jdbc.update("""
+            INSERT INTO transactions (id, tenant_id, customer_id, type, amount, status, merchant_or_product, occurred_at, force_gateway_failure, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, now(), false, now())
+            """, transactionId, tenantId, customerId, "UPI", new BigDecimal("5000.00"), "Settled", "TestMerchant");
         jdbc.update("""
             INSERT INTO tickets (id, tenant_id, case_number, customer_id, transaction_id, message, requested_amount, status, trace_id, event_seq, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, now())

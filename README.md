@@ -28,6 +28,8 @@ ResolvOS is an enterprise-grade autonomous dispute and case resolution platform 
 ### 3. Idempotent Execution & Race Condition Safety
 - Concurrent refund requests are protected by unique constraints on `ticket_id` and pessimistic database row locks (`SELECT ... FOR UPDATE`).
 - If 10 concurrent requests target the same ticket, exactly one executes the external gateway call and persists the record; concurrent callers detect the existing `SUCCESS` refund record and return the original refund reference idempotently.
+- Cumulative limits are enforced in `RefundService` for every path, automated or human-approved: `SUCCESS` and `PENDING` refunds on a transaction never exceed its amount, and a customer's refunds never exceed the tenant cap within the rolling period.
+- The customer and transaction rows stay locked while the payment gateway is called, so a slow gateway delays other refunds for the same customer. The gateway is a mock; a crash between a real payment and the database commit is not handled yet.
 
 ### 4. Dual-Mode Engine Gateway (Simulation vs gRPC)
 - **Profile `!grpc` (Default / `sim`)**: High-fidelity in-process simulation engine that executes the 8-node DAG (`INTAKE` ➔ `VALIDATION` ➔ `POLICY_RETRIEVAL` ➔ `DECISION` ➔ `RISK` ➔ `ENFORCEMENT` ➔ `HUMAN_REVIEW` ➔ `EXECUTION`), evaluates vector embeddings for policy retrieval, computes deterministic rule enforcement, triggers real-time WebSocket events, and updates ticket status.
