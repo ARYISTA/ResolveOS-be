@@ -64,10 +64,12 @@ public class RefundService {
         String idempotencyKey = "refund:" + ticketId;
 
         // Atomically ensure row exists using PostgreSQL ON CONFLICT DO NOTHING
+        // No conflict target: simultaneous calls also collide on idempotency_key, and a target of
+        // (ticket_id) would let that collision fail the call instead of waiting for the winner.
         jdbcTemplate.update("""
             INSERT INTO refunds (id, tenant_id, ticket_id, amount, status, idempotency_key, created_at)
             VALUES (?, ?, ?, ?, 'PENDING', ?, now())
-            ON CONFLICT (ticket_id) DO NOTHING
+            ON CONFLICT DO NOTHING
             """, UUID.randomUUID(), tenantId, ticketId, amount, idempotencyKey);
 
         // Lock row FOR UPDATE to coordinate concurrent executions cleanly
