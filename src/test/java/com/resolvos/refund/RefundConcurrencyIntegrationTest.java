@@ -205,8 +205,8 @@ class RefundConcurrencyIntegrationTest extends AbstractIntegrationTest {
             INSERT INTO tickets (id, tenant_id, case_number, customer_id, transaction_id, message, requested_amount, status, trace_id, event_seq, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, now())
             """, ticketId, tenantId, "CASE-" + ticketId, customerId, transactionId, "Refund race", AMOUNT, "PROCESSING", "trc-race");
-        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, created_at) VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', now())",
-                ticketId);
+        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, authorized_amount, created_at) VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', ?, now())",
+                ticketId, AMOUNT);
         return ticketId;
     }
 }

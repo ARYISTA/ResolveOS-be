@@ -1,13 +1,12 @@
 package com.resolvos.engine.grpc;
 
-import com.resolvos.audit.AuditService;
 import com.resolvos.common.error.ApiException;
 import com.resolvos.customer.Customer;
 import com.resolvos.customer.CustomerRepository;
 import com.resolvos.customer.Transaction;
 import com.resolvos.customer.TransactionRepository;
 import com.resolvos.enforcement.EnforcementCheck;
-import com.resolvos.enforcement.EnforcementContext;
+import com.resolvos.enforcement.EnforcementService;
 import com.resolvos.enforcement.PolicyEnforcementPoint;
 import com.resolvos.engine.grpc.v1.BackendCallbackGrpc;
 import com.resolvos.engine.grpc.v1.EnforceDecisionRequest;
@@ -26,12 +25,9 @@ import com.resolvos.engine.grpc.v1.ValidationCheck;
 import com.resolvos.policy.retrieval.PolicyRetrievalService;
 import com.resolvos.refund.RefundService;
 import com.resolvos.tenant.TenantContext;
-import com.resolvos.tenant.TenantSettings;
 import com.resolvos.ticket.CaseNodeRun;
 import com.resolvos.ticket.CaseNodeRunRepository;
 import com.resolvos.ticket.CaseValidationService;
-import com.resolvos.ticket.EnforcementResult;
-import com.resolvos.ticket.EnforcementResultRepository;
 import com.resolvos.ticket.Ticket;
 import com.resolvos.ticket.TicketRepository;
 import io.grpc.Status;
@@ -50,7 +46,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -68,11 +63,9 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
     private final TransactionRepository transactionRepository;
     private final CaseValidationService validationService;
     private final PolicyRetrievalService retrievalService;
-    private final PolicyEnforcementPoint pep;
-    private final EnforcementResultRepository enforcementResultRepository;
+    private final EnforcementService enforcementService;
     private final CaseNodeRunRepository caseNodeRunRepository;
     private final RefundService refundService;
-    private final AuditService auditService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate writeTx;
@@ -83,11 +76,9 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
                                       TransactionRepository transactionRepository,
                                       CaseValidationService validationService,
                                       PolicyRetrievalService retrievalService,
-                                      PolicyEnforcementPoint pep,
-                                      EnforcementResultRepository enforcementResultRepository,
+                                      EnforcementService enforcementService,
                                       CaseNodeRunRepository caseNodeRunRepository,
                                       RefundService refundService,
-                                      AuditService auditService,
                                       JdbcTemplate jdbcTemplate,
                                       ObjectMapper objectMapper,
                                       PlatformTransactionManager transactionManager) {
@@ -96,11 +87,9 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
         this.transactionRepository = transactionRepository;
         this.validationService = validationService;
         this.retrievalService = retrievalService;
-        this.pep = pep;
-        this.enforcementResultRepository = enforcementResultRepository;
+        this.enforcementService = enforcementService;
         this.caseNodeRunRepository = caseNodeRunRepository;
         this.refundService = refundService;
-        this.auditService = auditService;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.writeTx = new TransactionTemplate(transactionManager);
@@ -159,7 +148,7 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
                         .orElseThrow(() -> Status.NOT_FOUND.withDescription("Case not found in tenant").asRuntimeException());
 
                 CaseValidationService.ValidationResult result = validationService.validate(
-                        tenantId, ticket.getCustomerId(), ticket.getTransactionId(), requestedAmount
+                        tenantId, caseId, ticket.getCustomerId(), ticket.getTransactionId(), requestedAmount
                 );
 
                 ValidateCaseResponse.Builder builder = ValidateCaseResponse.newBuilder()
@@ -228,61 +217,15 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
 
                 // Recompute authoritative transaction, customer, and policy context from DB
                 CaseValidationService.ValidationResult val = validationService.validate(
-                        tenantId, ticket.getCustomerId(), ticket.getTransactionId(), recommendedAmount
+                        tenantId, caseId, ticket.getCustomerId(), ticket.getTransactionId(), recommendedAmount
                 );
-
-                List<UUID> chunkTenantIds = resolveStoredChunkTenantIds(caseId, tenantId, ticket.getMessage());
-                TenantSettings settings = val.settings();
-                Customer cust = val.customer();
-                Transaction txn = val.transaction();
-                BigDecimal customerPeriodRefunds = calculateCustomerPeriodRefunds(
-                        tenantId, ticket.getCustomerId(), settings.getRefundPeriodDays()
+                PolicyEnforcementPoint.PepResult pepResult = enforcementService.enforce(
+                        tenantId, caseId, ticket.getTraceId(),
+                        new EnforcementService.Recommendation(request.getDecision(), recommendedAmount,
+                                BigDecimal.valueOf(request.getConfidence()), request.getRiskLevel()),
+                        val,
+                        resolveStoredChunkTenantIds(caseId, tenantId, ticket.getMessage())
                 );
-
-                boolean txnWindowOk = val.checks().stream()
-                        .anyMatch(c -> "TRANSACTION_WINDOW".equals(c.rule()) && c.passed());
-                boolean duplicateFailed = val.checks().stream()
-                        .anyMatch(c -> "DUPLICATE_CHECK".equals(c.rule()) && !c.passed());
-
-                EnforcementContext ctx = new EnforcementContext(
-                        request.getDecision(),
-                        recommendedAmount,
-                        BigDecimal.valueOf(request.getConfidence()),
-                        request.getRiskLevel(),
-                        tenantId,
-                        cust != null ? cust.getTenantId() : null,
-                        txn != null ? txn.getTenantId() : null,
-                        chunkTenantIds,
-                        chunkTenantIds.size(),
-                        txn != null ? txn.getAmount() : null,
-                        customerPeriodRefunds,
-                        settings.getMaxRefundPerCustomer(),
-                        txn != null,
-                        cust != null && txn != null && txn.getCustomerId().equals(cust.getId()),
-                        txnWindowOk,
-                        duplicateFailed,
-                        settings.getMinConfidence(),
-                        settings.getAutoApproveLimit(),
-                        settings.getHitlTriggerLimit()
-                );
-
-                PolicyEnforcementPoint.PepResult pepResult = pep.evaluate(ctx);
-
-                String checksJson = "[]";
-                try {
-                    checksJson = objectMapper.writeValueAsString(pepResult.checks());
-                } catch (Exception ignored) {}
-                enforcementResultRepository.save(new EnforcementResult(
-                        caseId, pepResult.verdict().name(), checksJson, pepResult.reason()
-                ));
-
-                for (EnforcementCheck chk : pepResult.checks()) {
-                    auditService.logEvent(
-                            tenantId, caseId, "Policy Enforcement Point", "SYSTEM",
-                            "RULE_CHECKED", null, null, ticket.getTraceId(),
-                            Map.of("rule", chk.rule(), "passed", chk.passed(), "reason", chk.reason())
-                    );
-                }
 
                 EnforceDecisionResponse.Builder builder = EnforceDecisionResponse.newBuilder()
                         .setVerdict(pepResult.verdict().name())
@@ -394,19 +337,6 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
                 .toList();
     }
 
-    private BigDecimal calculateCustomerPeriodRefunds(UUID tenantId, UUID customerId, int periodDays) {
-        BigDecimal sum = jdbcTemplate.queryForObject("""
-                SELECT COALESCE(SUM(r.amount), 0)
-                FROM refunds r
-                JOIN tickets t ON t.id = r.ticket_id
-                WHERE r.tenant_id = ?
-                  AND t.customer_id = ?
-                  AND r.status = 'SUCCESS'
-                  AND r.created_at >= now() - (? * interval '1 day')
-                """, BigDecimal.class, tenantId, customerId, Math.max(1, periodDays));
-        return sum != null ? sum : BigDecimal.ZERO;
-    }
-
     private <T> T inTenantTx(UUID tenantId, String traceId, TransactionTemplate tx, java.util.function.Supplier<T> fn) {
         TenantContext.setTenantId(tenantId.toString());
         MDC.put("tenantId", tenantId.toString());
@@ -461,6 +391,6 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
             return;
         }
         log.error("BackendCallback.{} internal failure: {}", op, ex.getMessage(), ex);
-        observer.onError(Status.INTERNAL.withDescription("Backend callback error: " + ex.getMessage()).asRuntimeException());
+        observer.onError(Status.INTERNAL.withDescription("Backend callback error").asRuntimeException());
     }
 }

@@ -5,9 +5,13 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 @Component
 public class PolicyEnforcementPoint {
+
+    private static final Set<String> DECISIONS = Set.of("APPROVE_REFUND", "PARTIAL_REFUND", "REJECT", "NEEDS_INFO");
 
     public record PepResult(
             Verdict verdict,
@@ -23,12 +27,13 @@ public class PolicyEnforcementPoint {
         // 1. SCHEMA_VALID (DENY)
         boolean schemaValid = ctx.amount() != null
                 && ctx.amount().compareTo(BigDecimal.ZERO) > 0
+                && ctx.amount().stripTrailingZeros().scale() <= 2
                 && ctx.decision() != null
-                && !ctx.decision().isBlank();
+                && DECISIONS.contains(ctx.decision().toUpperCase(Locale.ROOT));
         if (schemaValid) {
             checks.add(EnforcementCheck.pass("SCHEMA_VALID", "Decision and positive amount are present"));
         } else {
-            String r = "Decision payload invalid or amount not strictly positive";
+            String r = "Decision payload invalid: unknown decision, or amount not strictly positive with at most two decimals";
             checks.add(EnforcementCheck.fail("SCHEMA_VALID", r));
             denyReasons.add(r);
         }
@@ -92,16 +97,19 @@ public class PolicyEnforcementPoint {
         }
 
         // 6. RISK_ACCEPTABLE (ESCALATE)
-        boolean riskOk = !"HIGH".equalsIgnoreCase(ctx.riskLevel())
+        boolean riskKnown = "LOW".equalsIgnoreCase(ctx.riskLevel()) || "MEDIUM".equalsIgnoreCase(ctx.riskLevel());
+        boolean riskOk = riskKnown
                 && ctx.confidence() != null
                 && ctx.minConfidence() != null
-                && ctx.confidence().compareTo(ctx.minConfidence()) >= 0;
+                && ctx.confidence().compareTo(ctx.minConfidence()) >= 0
+                && ctx.confidence().compareTo(BigDecimal.ONE) <= 0;
         if (riskOk) {
             checks.add(EnforcementCheck.pass("RISK_ACCEPTABLE", "Risk is acceptable and confidence meets threshold"));
         } else {
             String r = "HIGH".equalsIgnoreCase(ctx.riskLevel())
                     ? "High risk assessment requires human review"
-                    : "Confidence (" + ctx.confidence() + ") below minimum threshold (" + ctx.minConfidence() + ")";
+                    : !riskKnown ? "Risk level is missing or unknown: human review required"
+                    : "Confidence (" + ctx.confidence() + ") is missing or outside the accepted range (" + ctx.minConfidence() + " to 1)";
             checks.add(EnforcementCheck.fail("RISK_ACCEPTABLE", r));
             escalateReasons.add(r);
         }

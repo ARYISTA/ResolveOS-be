@@ -4,7 +4,7 @@ import com.resolvos.customer.Customer;
 import com.resolvos.customer.CustomerRepository;
 import com.resolvos.customer.Transaction;
 import com.resolvos.customer.TransactionRepository;
-import com.resolvos.refund.RefundRepository;
+import com.resolvos.refund.RefundLimitService;
 import com.resolvos.tenant.TenantSettings;
 import com.resolvos.tenant.TenantSettingsRepository;
 import org.springframework.stereotype.Service;
@@ -24,7 +24,7 @@ public class CaseValidationService {
 
     private final CustomerRepository customerRepository;
     private final TransactionRepository transactionRepository;
-    private final RefundRepository refundRepository;
+    private final RefundLimitService refundLimitService;
     private final TenantSettingsRepository settingsRepository;
 
     public record ValidationRuleResult(String rule, boolean passed, String reason) {}
@@ -34,20 +34,26 @@ public class CaseValidationService {
             String message,
             Customer customer,
             Transaction transaction,
-            TenantSettings settings
-    ) {}
+            TenantSettings settings,
+            BigDecimal refundedOnTransaction,
+            BigDecimal refundedForCustomer
+    ) {
+        public boolean passed(String rule) {
+            return checks.stream().anyMatch(c -> rule.equals(c.rule()) && c.passed());
+        }
+    }
 
     public CaseValidationService(CustomerRepository customerRepository,
                                  TransactionRepository transactionRepository,
-                                 RefundRepository refundRepository,
+                                 RefundLimitService refundLimitService,
                                  TenantSettingsRepository settingsRepository) {
         this.customerRepository = customerRepository;
         this.transactionRepository = transactionRepository;
-        this.refundRepository = refundRepository;
+        this.refundLimitService = refundLimitService;
         this.settingsRepository = settingsRepository;
     }
 
-    public ValidationResult validate(UUID tenantId, UUID customerId, UUID transactionId, BigDecimal requestedAmount) {
+    public ValidationResult validate(UUID tenantId, UUID ticketId, UUID customerId, UUID transactionId, BigDecimal requestedAmount) {
         List<ValidationRuleResult> checks = new ArrayList<>(5);
 
         // 1. Customer exists in tenant
@@ -93,25 +99,30 @@ public class CaseValidationService {
         }
 
         // 4. Duplicate check
-        boolean duplicate = refundRepository.existsByTicketId(transactionId)
-                || (txnExists && "Refunded".equalsIgnoreCase(optTxn.get().getStatus()));
+        // Partial refunds by other tickets are allowed up to the transaction amount. This ticket's own
+        // refund is not counted, so resuming a case after its payment is not mistaken for a duplicate.
+        RefundLimitService.RefundUsage usage = refundLimitService.usage(tenantId, ticketId, customerId, transactionId);
+        boolean duplicate = txnExists && ("Refunded".equalsIgnoreCase(optTxn.get().getStatus())
+                || usage.onTransaction().compareTo(optTxn.get().getAmount()) >= 0);
         if (!duplicate) {
-            checks.add(new ValidationRuleResult("DUPLICATE_CHECK", true, "No existing refund found for transaction"));
+            checks.add(new ValidationRuleResult("DUPLICATE_CHECK", true, "Transaction has not been fully refunded"));
         } else {
             checks.add(new ValidationRuleResult("DUPLICATE_CHECK", false, "Transaction has already been refunded"));
         }
 
         // 5. Amount limit
+        String alreadyRefunded = usage.onTransaction().signum() > 0
+                ? " (₹" + usage.onTransaction() + " already refunded)" : "";
         boolean amountOk = txnExists && requestedAmount != null
                 && requestedAmount.compareTo(BigDecimal.ZERO) > 0
-                && requestedAmount.compareTo(optTxn.get().getAmount()) <= 0;
+                && requestedAmount.add(usage.onTransaction()).compareTo(optTxn.get().getAmount()) <= 0;
         if (amountOk) {
             checks.add(new ValidationRuleResult("AMOUNT_LIMIT", true,
-                    "Requested amount ₹" + requestedAmount + " does not exceed transaction amount ₹" + optTxn.get().getAmount()));
+                    "Requested amount ₹" + requestedAmount + " does not exceed transaction amount ₹" + optTxn.get().getAmount() + alreadyRefunded));
         } else {
             checks.add(new ValidationRuleResult("AMOUNT_LIMIT", false,
                     !txnExists ? "Cannot check amount: transaction not found"
-                            : "Requested amount ₹" + requestedAmount + " exceeds transaction amount ₹" + optTxn.get().getAmount()));
+                            : "Requested amount ₹" + requestedAmount + " exceeds transaction amount ₹" + optTxn.get().getAmount() + alreadyRefunded));
         }
 
         boolean allPassed = checks.stream().allMatch(ValidationRuleResult::passed);
@@ -125,7 +136,9 @@ public class CaseValidationService {
                 message,
                 optCustomer.orElse(null),
                 optTxn.orElse(null),
-                settings
+                settings,
+                usage.onTransaction(),
+                usage.forCustomer()
         );
     }
 }
