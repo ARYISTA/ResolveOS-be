@@ -4,6 +4,7 @@ import com.resolvos.tenant.TenantContext;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -28,6 +29,7 @@ public class AuditController {
     }
 
     @GetMapping
+    @Transactional(readOnly = true) // row-level security needs the tenant set by the transaction
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'TENANT_ADMIN', 'REVIEWER')")
     public ResponseEntity<Object> getAuditLogs(
             @RequestParam(required = false) String action,
@@ -109,8 +111,8 @@ public class AuditController {
         long totalElements = totalCountLong != null ? totalCountLong : 0L;
 
         int p = page != null && page > 0 ? page : 1;
-        int s = limit != null && limit > 0 ? limit : (size != null && size > 0 ? size : 20);
-        int offset = (p - 1) * s;
+        int s = Math.min(500, limit != null && limit > 0 ? limit : (size != null && size > 0 ? size : 20));
+        long offset = (p - 1L) * s;
 
         String querySql = "SELECT a.id, a.ts, a.tenant_id, t.name as tenant_name, t.slug as tenant_slug, " +
                 "a.case_id, a.actor, a.actor_type, a.action, a.old_state, a.new_state, a.trace_id, a.metadata " +
