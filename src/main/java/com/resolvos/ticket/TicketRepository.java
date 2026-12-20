@@ -20,4 +20,10 @@ public interface TicketRepository extends JpaRepository<Ticket, UUID> {
     @Modifying(clearAutomatically = true)
     @Query("UPDATE Ticket t SET t.status = 'PROCESSING' WHERE t.id = :id AND t.tenantId = :tenantId AND t.status IN ('RECEIVED', 'FAILED')")
     int transitionToProcessing(@Param("id") UUID id, @Param("tenantId") UUID tenantId);
+
+    /** Moves the ticket only if it still has the expected status. Returns 0 if it does not. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE Ticket t SET t.status = :next WHERE t.id = :id AND t.tenantId = :tenantId AND t.status = :expected")
+    int transition(@Param("id") UUID id, @Param("tenantId") UUID tenantId,
+                   @Param("expected") String expected, @Param("next") String next);
 }

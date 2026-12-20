@@ -4,6 +4,7 @@ import com.resolvos.engine.EngineGateway;
 import com.resolvos.engine.ResolveCaseRequest;
 import com.resolvos.engine.ResumeCaseRequest;
 import com.resolvos.outbox.OutboxEvent;
+import com.resolvos.review.HumanReviewRepository;
 import com.resolvos.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,13 +22,19 @@ public class ResolutionOrchestrator {
 
     private final EngineGateway engineGateway;
     private final CaseEventHandler caseEventHandler;
+    private final TicketRepository ticketRepository;
+    private final HumanReviewRepository humanReviewRepository;
     private final ObjectMapper objectMapper;
 
     public ResolutionOrchestrator(EngineGateway engineGateway,
                                   CaseEventHandler caseEventHandler,
+                                  TicketRepository ticketRepository,
+                                  HumanReviewRepository humanReviewRepository,
                                   ObjectMapper objectMapper) {
         this.engineGateway = engineGateway;
         this.caseEventHandler = caseEventHandler;
+        this.ticketRepository = ticketRepository;
+        this.humanReviewRepository = humanReviewRepository;
         this.objectMapper = objectMapper;
     }
 
@@ -40,6 +47,11 @@ public class ResolutionOrchestrator {
 
         try {
             JsonNode payload = objectMapper.readTree(event.getPayload());
+
+            if (isObsolete(event, payload)) {
+                log.warn("Skipping outbox event {} of type {}: the case has moved on", event.getId(), event.getType());
+                return;
+            }
 
             if ("RESOLVE_REQUESTED".equals(event.getType())) {
                 UUID caseId = UUID.fromString(payload.get("caseId").asText());
@@ -59,7 +71,7 @@ public class ResolutionOrchestrator {
                 String traceId = payload.hasNonNull("traceId") ? payload.get("traceId").asText() : "";
                 if (!traceId.isBlank()) org.slf4j.MDC.put("traceId", traceId);
                 String reviewer = payload.hasNonNull("reviewer") ? payload.get("reviewer").asText() : "Reviewer";
-                String decision = payload.hasNonNull("decision") ? payload.get("decision").asText() : "APPROVED";
+                String decision = payload.hasNonNull("decision") ? payload.get("decision").asText() : "REJECTED";
                 BigDecimal approvedAmount = payload.hasNonNull("approvedAmount") ? new BigDecimal(payload.get("approvedAmount").asText()) : null;
                 String comment = payload.hasNonNull("comment") ? payload.get("comment").asText() : null;
 
@@ -77,6 +89,38 @@ public class ResolutionOrchestrator {
             TenantContext.clear();
             org.slf4j.MDC.remove("traceId");
             org.slf4j.MDC.remove("tenantId");
+        }
+    }
+
+    /**
+     * A redelivered event must not act on a case that has since finished or reached a human. Starting
+     * over after a human decision would reopen the review, so only the matching resume may continue.
+     */
+    private boolean isObsolete(OutboxEvent event, JsonNode payload) {
+        UUID caseId = UUID.fromString(payload.get("caseId").asText());
+        boolean processing = ticketRepository.findByIdAndTenantId(caseId, event.getTenantId())
+                .filter(ticket -> "PROCESSING".equals(ticket.getStatus()))
+                .isPresent();
+        boolean decided = humanReviewRepository.findById(caseId)
+                .filter(review -> !"OPEN".equals(review.getStatus()))
+                .isPresent();
+        return !processing || ("RESOLVE_REQUESTED".equals(event.getType()) && decided);
+    }
+
+    /** Marks the case FAILED when its event is given up, so it can be retried instead of hanging. */
+    public void abandon(OutboxEvent event) {
+        TenantContext.setTenantId(event.getTenantId().toString());
+        try {
+            JsonNode payload = objectMapper.readTree(event.getPayload());
+            if (!isObsolete(event, payload)) {
+                caseEventHandler.onNodeFailed(UUID.fromString(payload.get("caseId").asText()),
+                        "RESUME_REQUESTED".equals(event.getType()) ? "EXECUTION" : "INTAKE",
+                        "The case could not be processed after several attempts");
+            }
+        } catch (RuntimeException e) {
+            log.error("Could not mark the case of abandoned outbox event {} as failed", event.getId(), e);
+        } finally {
+            TenantContext.clear();
         }
     }
 }

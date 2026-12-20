@@ -97,6 +97,17 @@ public class TicketService {
             throw ApiException.badRequest("customerId and transactionId are required");
         }
 
+        if (req.requestedAmount().stripTrailingZeros().scale() > 2) {
+            throw ApiException.badRequest("requestedAmount must have at most two decimal places");
+        }
+        // Foreign keys do not check the tenant, so a foreign customer or transaction is refused here.
+        customerRepository.findById(req.customerId())
+                .filter(c -> tenantId.equals(c.getTenantId()))
+                .orElseThrow(() -> ApiException.unprocessable("Customer not found: " + req.customerId()));
+        transactionRepository.findById(req.transactionId())
+                .filter(t -> tenantId.equals(t.getTenantId()) && req.customerId().equals(t.getCustomerId()))
+                .orElseThrow(() -> ApiException.unprocessable("Transaction not found for this customer: " + req.transactionId()));
+
         UUID ticketId = UUID.randomUUID();
         String traceId = "trc-" + UUID.randomUUID().toString().substring(0, 8);
         String message = req.message() != null ? req.message() : "";
@@ -137,16 +148,7 @@ public class TicketService {
         int updated = ticketRepository.transitionToProcessing(ticketId, callerTenantId);
         if (updated > 0) {
             ticket.setStatus("PROCESSING");
-            Map<String, Object> payload = Map.of(
-                    "caseId", ticketId.toString(),
-                    "customerId", ticket.getCustomerId().toString(),
-                    "transactionId", ticket.getTransactionId().toString(),
-                    "message", ticket.getMessage() != null ? ticket.getMessage() : "",
-                    "requestedAmount", ticket.getRequestedAmount().toString(),
-                    "traceId", ticket.getTraceId()
-            );
-
-            outboxService.recordEvent(callerTenantId, "RESOLVE_REQUESTED", payload);
+            requestRun(ticket, callerTenantId);
             log.info("Ticket {} atomically transitioned to PROCESSING; outbox event written", ticketId);
         } else {
             log.info("Ticket {} was not in RECEIVED/FAILED status, idempotent resolve returned", ticketId);
@@ -163,36 +165,45 @@ public class TicketService {
             throw ApiException.conflict("Cannot retry case: no node has failed (current status: " + ticket.getStatus() + ")");
         }
 
-        ticket.setStatus("PROCESSING");
-        ticketRepository.save(ticket);
-
-        HumanReview review = humanReviewRepository.findById(ticketId).orElse(null);
-        if (review != null && "APPROVED".equals(review.getStatus())) {
-            Map<String, Object> payload = new java.util.HashMap<>();
-            payload.put("caseId", ticketId.toString());
-            payload.put("traceId", ticket.getTraceId() != null ? ticket.getTraceId() : "");
-            payload.put("reviewer", "System Retry");
-            payload.put("decision", "APPROVED");
-            payload.put("approvedAmount", review.getDecisionAmount() != null ? review.getDecisionAmount().toString() : ticket.getRequestedAmount().toString());
-            if (review.getComment() != null) payload.put("comment", review.getComment());
-
-            outboxService.recordEvent(callerTenantId, "RESUME_REQUESTED", payload);
-            log.info("Ticket {} retry initiated via RESUME_REQUESTED (human review was APPROVED)", ticketId);
-        } else {
-            Map<String, Object> payload = Map.of(
-                    "caseId", ticketId.toString(),
-                    "customerId", ticket.getCustomerId().toString(),
-                    "transactionId", ticket.getTransactionId().toString(),
-                    "message", ticket.getMessage() != null ? ticket.getMessage() : "",
-                    "requestedAmount", ticket.getRequestedAmount().toString(),
-                    "traceId", ticket.getTraceId()
-            );
-
-            outboxService.recordEvent(callerTenantId, "RESOLVE_REQUESTED", payload);
-            log.info("Ticket {} retry initiated via RESOLVE_REQUESTED", ticketId);
+        if (ticketRepository.transition(ticketId, callerTenantId, "FAILED", "PROCESSING") == 0) {
+            throw ApiException.conflict("Case " + ticketId + " is already being retried");
         }
+        requestRun(ticket, callerTenantId);
 
         return getCaseSnapshot(ticketId, callerTenantId);
+    }
+
+    /**
+     * Starts the case, or continues it after a failure. Once a human has decided, the decision is
+     * replayed: running the engine again could overturn a rejection or change the approved amount.
+     */
+    private void requestRun(Ticket ticket, UUID tenantId) {
+        Map<String, Object> payload = new java.util.HashMap<>();
+        payload.put("caseId", ticket.getId().toString());
+        payload.put("traceId", ticket.getTraceId() != null ? ticket.getTraceId() : "");
+
+        HumanReview review = humanReviewRepository.findById(ticket.getId()).orElse(null);
+        String type;
+        if (review != null && !"OPEN".equals(review.getStatus())) {
+            type = "RESUME_REQUESTED";
+            payload.put("reviewer", "System Retry");
+            payload.put("decision", review.getStatus());
+            if ("APPROVED".equals(review.getStatus())) {
+                if (review.getDecisionAmount() == null) {
+                    throw ApiException.conflict("Cannot retry case: the human approval does not state an amount");
+                }
+                payload.put("approvedAmount", review.getDecisionAmount().toString());
+            }
+            if (review.getComment() != null) payload.put("comment", review.getComment());
+        } else {
+            type = "RESOLVE_REQUESTED";
+            payload.put("customerId", ticket.getCustomerId().toString());
+            payload.put("transactionId", ticket.getTransactionId().toString());
+            payload.put("message", ticket.getMessage() != null ? ticket.getMessage() : "");
+            payload.put("requestedAmount", ticket.getRequestedAmount().toString());
+        }
+        outboxService.recordEvent(tenantId, type, payload);
+        log.info("Ticket {}: {} recorded", ticket.getId(), type);
     }
 
     @Transactional(readOnly = true)
@@ -543,15 +554,15 @@ public class TicketService {
 
         return new ResolutionResultDto(
                 ticket.getId(),
-                aiDecision != null ? aiDecision.getDecision() : "APPROVE_REFUND",
+                aiDecision != null ? aiDecision.getDecision() : null,
                 aiDecision != null ? aiDecision.getRecommendedAmount() : ticket.getRequestedAmount(),
-                aiDecision != null ? aiDecision.getConfidence() : new BigDecimal("0.890"),
-                riskAssessment != null ? riskAssessment.getRiskLevel() : "LOW",
+                aiDecision != null ? aiDecision.getConfidence() : null,
+                riskAssessment != null ? riskAssessment.getRiskLevel() : null,
                 citations,
                 aiDecision != null && aiDecision.isRequiresHumanReview(),
                 aiDecision != null ? aiDecision.getReasoningSummary() : "",
                 checks,
-                enforcementResult != null ? enforcementResult.getVerdict() : "ALLOW",
+                enforcementResult != null ? enforcementResult.getVerdict() : null,
                 ticket.getTraceId()
         );
     }

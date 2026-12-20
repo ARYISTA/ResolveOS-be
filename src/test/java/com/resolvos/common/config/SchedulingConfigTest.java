@@ -13,6 +13,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.scheduling.config.ScheduledTaskHolder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -60,7 +61,7 @@ class SchedulingConfigTest {
                     .doesNotHaveBean(ScheduledTaskHolder.class);
 
             context.getBean(OutboxPoller.class).pollAndProcess();
-            verify(context.getBean(OutboxRepository.class)).findPendingEventsForProcessing();
+            verify(context.getBean(OutboxRepository.class)).claimNext(anyInt(), anyInt());
         });
     }
 
@@ -70,6 +71,6 @@ class SchedulingConfigTest {
                 .anyMatch(task -> task.toString().contains("OutboxPoller.pollAndProcess"));
         // The background thread really polls; nothing here calls the poller.
         verify(context.getBean(OutboxRepository.class), timeout(5_000).atLeastOnce())
-                .findPendingEventsForProcessing();
+                .claimNext(anyInt(), anyInt());
     }
 }

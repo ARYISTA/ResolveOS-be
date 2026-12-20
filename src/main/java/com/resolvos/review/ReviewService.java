@@ -2,11 +2,8 @@ package com.resolvos.review;
 
 import com.resolvos.audit.AuditService;
 import com.resolvos.common.error.ApiException;
-import com.resolvos.customer.Transaction;
-import com.resolvos.customer.TransactionRepository;
 import com.resolvos.outbox.OutboxService;
-import com.resolvos.tenant.TenantSettings;
-import com.resolvos.tenant.TenantSettingsRepository;
+import com.resolvos.refund.RefundLimitService;
 import com.resolvos.ticket.CaseDetailResponse;
 import com.resolvos.ticket.Ticket;
 import com.resolvos.ticket.TicketRepository;
@@ -31,23 +28,20 @@ public class ReviewService {
     private final HumanReviewRepository humanReviewRepository;
     private final TicketRepository ticketRepository;
     private final TicketService ticketService;
-    private final TransactionRepository transactionRepository;
-    private final TenantSettingsRepository tenantSettingsRepository;
+    private final RefundLimitService refundLimitService;
     private final AuditService auditService;
     private final OutboxService outboxService;
 
     public ReviewService(HumanReviewRepository humanReviewRepository,
                          TicketRepository ticketRepository,
                          TicketService ticketService,
-                         TransactionRepository transactionRepository,
-                         TenantSettingsRepository tenantSettingsRepository,
+                         RefundLimitService refundLimitService,
                          AuditService auditService,
                          OutboxService outboxService) {
         this.humanReviewRepository = humanReviewRepository;
         this.ticketRepository = ticketRepository;
         this.ticketService = ticketService;
-        this.transactionRepository = transactionRepository;
-        this.tenantSettingsRepository = tenantSettingsRepository;
+        this.refundLimitService = refundLimitService;
         this.auditService = auditService;
         this.outboxService = outboxService;
     }
@@ -89,29 +83,14 @@ public class ReviewService {
             throw ApiException.unprocessable("Approved amount must be greater than 0");
         }
 
-        Transaction txn = transactionRepository.findById(ticket.getTransactionId()).orElse(null);
-        if (txn != null && amount.compareTo(txn.getAmount()) > 0) {
-            throw ApiException.unprocessable("Approved amount (" + amount + ") exceeds transaction amount (" + txn.getAmount() + ")");
-        }
-
-        TenantSettings settings = tenantSettingsRepository.findById(tenantId).orElse(null);
-        if (settings != null && settings.getMaxRefundPerCustomer() != null && amount.compareTo(settings.getMaxRefundPerCustomer()) > 0) {
-            throw ApiException.unprocessable("Approved amount (" + amount + ") exceeds customer period limit (" + settings.getMaxRefundPerCustomer() + ")");
-        }
+        // Refuses an amount that could not be paid now. Execution checks again, under locks.
+        refundLimitService.precheck(tenantId, caseId, amount);
 
         String comment = (request != null && request.comment() != null && !request.comment().isBlank())
                 ? request.comment().trim()
                 : "Approved by reviewer";
 
-        review.setStatus("APPROVED");
-        review.setDecisionAmount(amount);
-        review.setComment(comment);
-        review.setReviewerId(reviewerId);
-        review.setResolvedAt(Instant.now());
-        humanReviewRepository.save(review);
-
-        ticket.setStatus("PROCESSING");
-        ticketRepository.save(ticket);
+        decide(ticket, "APPROVED", amount, comment, reviewerId);
 
         String actor = (reviewerName != null && !reviewerName.isBlank()) ? reviewerName : "Compliance Reviewer";
         auditService.logEvent(
@@ -160,14 +139,7 @@ public class ReviewService {
             throw ApiException.unprocessable("Rejection comment is required and must be at least 10 characters");
         }
 
-        review.setStatus("REJECTED");
-        review.setComment(comment);
-        review.setReviewerId(reviewerId);
-        review.setResolvedAt(Instant.now());
-        humanReviewRepository.save(review);
-
-        ticket.setStatus("PROCESSING");
-        ticketRepository.save(ticket);
+        decide(ticket, "REJECTED", null, comment, reviewerId);
 
         String actor = (reviewerName != null && !reviewerName.isBlank()) ? reviewerName : "Compliance Reviewer";
         auditService.logEvent(
@@ -186,5 +158,18 @@ public class ReviewService {
         log.info("Escalation for case {} REJECTED by {}: {}", caseId, actor, comment);
 
         return ticketService.getCaseSnapshot(caseId, tenantId);
+    }
+
+    /**
+     * Records the decision if the case is still undecided. The status checks made earlier only give
+     * a better message; of several simultaneous decisions exactly one updates both rows here, and
+     * the others roll back with 409, so each case gets one decision and one resume event.
+     */
+    private void decide(Ticket ticket, String decision, BigDecimal amount, String comment, UUID reviewerId) {
+        boolean decided = ticketRepository.transition(ticket.getId(), ticket.getTenantId(), "AWAITING_HUMAN", "PROCESSING") == 1
+                && humanReviewRepository.decide(ticket.getId(), decision, amount, comment, reviewerId, Instant.now()) == 1;
+        if (!decided) {
+            throw ApiException.conflict("Case " + ticket.getId() + " was already decided by another reviewer");
+        }
     }
 }
