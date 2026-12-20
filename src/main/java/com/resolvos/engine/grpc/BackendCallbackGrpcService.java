@@ -215,6 +215,12 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
                 Ticket ticket = ticketRepository.findByIdAndTenantId(caseId, tenantId)
                         .orElseThrow(() -> Status.NOT_FOUND.withDescription("Case not found in tenant").asRuntimeException());
 
+                requireRunning(ticket);
+                if (recommendedAmount.compareTo(ticket.getRequestedAmount()) > 0) {
+                    throw Status.FAILED_PRECONDITION.withDescription("recommended amount exceeds the requested amount")
+                            .asRuntimeException();
+                }
+
                 // Recompute authoritative transaction, customer, and policy context from DB
                 CaseValidationService.ValidationResult val = validationService.validate(
                         tenantId, caseId, ticket.getCustomerId(), ticket.getTransactionId(), recommendedAmount
@@ -257,6 +263,7 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
             String traceId = inTenantTx(tenantId, null, readTx, () -> {
                 Ticket ticket = ticketRepository.findByIdAndTenantId(caseId, tenantId)
                         .orElseThrow(() -> Status.NOT_FOUND.withDescription("Case not found in tenant").asRuntimeException());
+                requireRunning(ticket);
                 return ticket.getTraceId();
             });
 
@@ -293,6 +300,14 @@ public class BackendCallbackGrpcService extends BackendCallbackGrpc.BackendCallb
             responseObserver.onCompleted();
         } catch (Exception ex) {
             handleException("ExecuteRefund", ex, responseObserver);
+        }
+    }
+
+    /** The engine may only act on a case that this backend has handed to it. */
+    private static void requireRunning(Ticket ticket) {
+        if (!"PROCESSING".equals(ticket.getStatus())) {
+            throw Status.FAILED_PRECONDITION.withDescription("case is " + ticket.getStatus() + ", not PROCESSING")
+                    .asRuntimeException();
         }
     }
 

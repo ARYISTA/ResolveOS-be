@@ -225,6 +225,13 @@ class GrpcAdapterIntegrationTest extends AbstractIntegrationTest {
             assertThat(refused.getStatus()).isEqualTo("FAILED");
             assertThat(refused.getError()).contains("Refund refused");
 
+            // More than the customer asked for is not a valid recommendation
+            jdbc.update("UPDATE tickets SET requested_amount = 2000.00 WHERE id = ?", ticketId);
+            assertRefusedAsPrecondition(() -> stub.enforceDecision(EnforceDecisionRequest.newBuilder()
+                    .setTenantId(tenantId.toString()).setCaseId(ticketId.toString()).setDecision("APPROVE_REFUND")
+                    .setRecommendedAmount("2500.00").setConfidence(0.92).setRiskLevel("LOW").build()));
+            jdbc.update("UPDATE tickets SET requested_amount = 2500.00 WHERE id = ?", ticketId);
+
             // 6. EnforceDecision -> ALLOW
             EnforceDecisionResponse enf = stub.enforceDecision(EnforceDecisionRequest.newBuilder()
                     .setTenantId(tenantId.toString())
@@ -252,10 +259,23 @@ class GrpcAdapterIntegrationTest extends AbstractIntegrationTest {
             assertThat(r1.getStatus()).isEqualTo("SUCCESS");
             assertThat(r2.getRefundId()).isEqualTo(r1.getRefundId());
             assertThat(refundRepository.findByTicketId(ticketId)).isPresent();
+
+            // 8. A case that is not running cannot be decided or paid
+            jdbc.update("UPDATE tickets SET status = 'COMPLETED' WHERE id = ?", ticketId);
+            assertRefusedAsPrecondition(() -> stub.enforceDecision(EnforceDecisionRequest.newBuilder()
+                    .setTenantId(tenantId.toString()).setCaseId(ticketId.toString()).setDecision("APPROVE_REFUND")
+                    .setRecommendedAmount("2500.00").setConfidence(0.92).setRiskLevel("LOW").build()));
+            assertRefusedAsPrecondition(() -> stub.executeRefund(ExecuteRefundRequest.newBuilder()
+                    .setTenantId(tenantId.toString()).setCaseId(ticketId.toString()).setAmount("2500.00").build()));
         } finally {
             channel.shutdownNow();
             cbServer.shutdownNow();
         }
+    }
+
+    private static void assertRefusedAsPrecondition(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(StatusRuntimeException.class,
+                ex -> assertThat(ex.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION));
     }
 
     @Test

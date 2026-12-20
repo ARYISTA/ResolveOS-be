@@ -428,8 +428,8 @@ public class TicketService {
         String orderDir = "asc".equalsIgnoreCase(sortOrder) ? "ASC" : "DESC";
 
         int page = Math.max(1, options.page());
-        int size = options.size() > 0 ? options.size() : 20;
-        int offset = (page - 1) * size;
+        int size = options.size() > 0 ? Math.min(options.size(), 100) : 20;
+        long offset = (page - 1L) * size;
 
         String querySql = "SELECT t.id FROM tickets t " +
                 "LEFT JOIN customers c ON c.id = t.customer_id " +

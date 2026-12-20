@@ -94,7 +94,7 @@ This profile needs `SERVICE_AUTH_TOKEN`: a random secret of at least 32 characte
 
 Integration tests run against a real PostgreSQL 16 + pgvector instance using **Testcontainers** (no H2), so vector indices, row-level locks and RLS policies are exercised by the real database engine.
 
-> **Known limitation:** the test datasource currently connects as the database owner (`resolvos_owner`). RLS is enforced in tests only on code paths that set a tenant context (which switches to `resolvos_app` via `SET LOCAL ROLE`); paths without a tenant context bypass RLS in tests but not in a correctly configured deployment. Running the code under test as `resolvos_app` is planned work.
+> **Known limitation:** most integration tests connect as the database owner (`resolvos_owner`), who bypasses RLS on paths without a tenant context. `RuntimeRoleIntegrationTest` covers the main workflow as `resolvos_app`; moving all tests to that role is planned work.
 
 > **Background scheduling in tests:** integration tests set `resolvos.outbox.scheduling.enabled=false` and call `OutboxPoller` by hand, because a background poll would race them for the same events. It defaults to `true` and must stay on in deployments: it drives the outbox poller and the WebSocket keep-alive pings.
 
@@ -119,6 +119,8 @@ CI runs the same command on every push and pull request (`.github/workflows/ci.y
 - `AuditAppendOnlyIntegrationTest`: Verifies `UPDATE` and `DELETE` on `audit_logs` are rejected for `resolvos_app`.
 - `CaseSequenceAndReconnectIntegrationTest`: Verifies monotonic sequence numbers and reconnect snapshot deduplication.
 - `FrontendContractIntegrationTest`: Validates REST endpoints and WebSocket event shapes match frontend Zod schemas.
+- `RuntimeRoleIntegrationTest`: Runs the workflow connected as `resolvos_app`, the role of a real deployment, so queries that row-level security would hide are noticed.
+- `EngineInteropTest` / `LiveEngineWorkflowIntegrationTest`: Run against the real Python engine process with its mock model. They are skipped unless `RESOLVOS_ENGINE_PYTHON` names the Python of an engine virtual environment; the `live-engine` CI job sets it. The first needs no database.
 - `GrpcAdapterIntegrationTest`: Validates empty gRPC adapter behavior under the `grpc` profile.
 
 ---

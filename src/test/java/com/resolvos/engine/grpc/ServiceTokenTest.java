@@ -67,7 +67,7 @@ class ServiceTokenTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "too-short"})
+    @ValueSource(strings = {"", "too-short", "thirty-two characters with spaces in it", "thirty-two-characters-with-an-\u00e9-in-it"})
     void startupFailsWithoutAProperToken(String token) {
         assertThatThrownBy(() -> new ServiceToken(token)).hasMessageContaining("SERVICE_AUTH_TOKEN");
     }

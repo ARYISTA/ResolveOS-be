@@ -93,10 +93,9 @@ public class RefundService {
             return paid(ticketId, existing.get(0));
         }
 
-        verifyAuthorization(ticketId, amount);
-
-        // Customer and transaction are locked before the refund row, in every refund
+        // Checks the tenant, and locks customer and transaction before the refund row, in every refund
         RefundLimitService.RefundScope scope = refundLimitService.lock(tenantId, ticketId);
+        verifyAuthorization(ticketId, amount);
 
         // No conflict target: simultaneous calls also collide on idempotency_key
         jdbcTemplate.update("""

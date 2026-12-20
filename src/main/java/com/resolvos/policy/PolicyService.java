@@ -268,7 +268,7 @@ public class PolicyService {
                             v.getVersion(),
                             v.getUploadedAt().toString(),
                             chunkCount,
-                            v.getFilePath() != null ? v.getFilePath() : "",
+                            v.getFilePath() != null ? v.getFilePath().replaceFirst(".*[/\\\\]", "") : "", // name only
                             v.getPageCount() != null ? v.getPageCount() * 15L : 50L,
                             v.isActive()
                     );

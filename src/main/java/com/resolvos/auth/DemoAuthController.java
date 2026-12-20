@@ -93,7 +93,7 @@ public class DemoAuthController {
                     UUID.randomUUID(),
                     finalTenantId,
                     email,
-                    "{noop}demo",
+                    "{bcrypt}!", // matches no password: this account exists only for demo-login
                     targetRole,
                     "Demo " + targetRole.name()
             );

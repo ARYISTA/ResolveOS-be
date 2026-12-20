@@ -105,8 +105,9 @@ public class AuthController {
         }
 
         // Rotate: revoke old, issue new
-        stored.revoke();
-        refreshTokens.save(stored);
+        if (refreshTokens.revokeUnused(stored.getId()) == 0) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
 
         User user = users.findById(stored.getUserId())
                 .orElseThrow(() -> new IllegalStateException("User not found for refresh token"));
