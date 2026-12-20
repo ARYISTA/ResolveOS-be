@@ -22,6 +22,7 @@ import com.resolvos.ticket.TicketRepository;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
 import jakarta.annotation.PreDestroy;
@@ -70,6 +71,7 @@ public class GrpcEngineGateway implements EngineGateway {
 
     @Autowired
     public GrpcEngineGateway(GrpcEngineProperties properties,
+                             ServiceToken serviceToken,
                              AuditService auditService,
                              AiDecisionRepository aiDecisionRepository,
                              RiskAssessmentRepository riskAssessmentRepository,
@@ -78,7 +80,8 @@ public class GrpcEngineGateway implements EngineGateway {
                              JdbcTemplate jdbcTemplate,
                              ObjectMapper objectMapper) {
         this(
-                ManagedChannelBuilder.forTarget(properties.engineTarget()).usePlaintext().build(),
+                ManagedChannelBuilder.forTarget(properties.engineTarget()).usePlaintext()
+                        .intercept(MetadataUtils.newAttachHeadersInterceptor(serviceToken.headers())).build(),
                 true,
                 properties.deadlineSeconds(),
                 auditService,
@@ -215,9 +218,13 @@ public class GrpcEngineGateway implements EngineGateway {
                                     "POLICY_RETRIEVED", null, null, traceId, Map.of("citationsCount", count));
                             listener.onAuditEvent(caseId, "POLICY_RETRIEVED", "Retrieval Agent", null, null);
                         } else if ("DECISION".equals(node)) {
-                            String dec = String.valueOf(output.getOrDefault("decision", "APPROVE_REFUND"));
-                            BigDecimal recAmt = toBigDecimal(output.get("recommendedAmount"), BigDecimal.ZERO);
-                            BigDecimal conf = toBigDecimal(output.get("confidence"), new BigDecimal("0.850"));
+                            String dec = output.get("decision") instanceof String d ? d : null;
+                            BigDecimal recAmt = toBigDecimal(output.get("recommendedAmount"), null);
+                            BigDecimal conf = toBigDecimal(output.get("confidence"), null);
+                            if (dec == null || recAmt == null || conf == null) {
+                                // Never fill in a decision the engine did not make
+                                throw Status.INTERNAL.withDescription("engine sent an incomplete decision").asRuntimeException();
+                            }
                             String summary = String.valueOf(output.getOrDefault("reasoningSummary", ""));
 
                             aiDecisionRepository.findByTicketId(caseId).ifPresent(aiDecisionRepository::delete);
@@ -228,7 +235,7 @@ public class GrpcEngineGateway implements EngineGateway {
                                     Map.of("decision", dec, "recommendedAmount", recAmt));
                             listener.onAuditEvent(caseId, "AI_DECISION_GENERATED", "Decision Agent", null, null);
                         } else if ("RISK".equals(node)) {
-                            String level = String.valueOf(output.getOrDefault("riskLevel", "LOW"));
+                            String level = String.valueOf(output.getOrDefault("riskLevel", "HIGH"));
                             List<String> factors = extractStringList(output.get("riskFactors"));
                             riskAssessmentRepository.findByTicketId(caseId).ifPresent(riskAssessmentRepository::delete);
                             riskAssessmentRepository.save(new RiskAssessment(

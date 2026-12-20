@@ -5,6 +5,7 @@ spring:
       on-profile: grpc
   grpc:
     server:
+      address: ${GRPC_CALLBACK_ADDRESS:127.0.0.1}
       port: ${GRPC_CALLBACK_PORT:9090}
 
 resolvos:
