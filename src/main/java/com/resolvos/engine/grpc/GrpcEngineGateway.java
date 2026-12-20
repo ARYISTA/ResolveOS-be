@@ -19,6 +19,7 @@ import com.resolvos.ticket.AiDecisionRepository;
 import com.resolvos.ticket.RiskAssessment;
 import com.resolvos.ticket.RiskAssessmentRepository;
 import com.resolvos.ticket.TicketRepository;
+import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
@@ -197,6 +198,9 @@ public class GrpcEngineGateway implements EngineGateway {
         BigDecimal lastRefundAmount = null;
         String humanDecision = null;
 
+        // If an event cannot be accepted, the engine must not carry on to the refund.
+        Context.CancellableContext rpc = Context.current().withCancellation();
+        Context previous = rpc.attach();
         try {
             Iterator<EngineEvent> events = call.get();
             while (events.hasNext()) {
@@ -295,6 +299,9 @@ public class GrpcEngineGateway implements EngineGateway {
                     case EVENT_NOT_SET -> log.warn("Received EngineEvent with no payload for case {}", caseId);
                 }
             }
+            if (!terminalEmitted) {
+                throw Status.INTERNAL.withDescription("engine ended without an outcome").asRuntimeException();
+            }
         } catch (StatusRuntimeException sre) {
             log.error("gRPC stream failed for case {} at node {}: {} ({})",
                     caseId, activeNode, sre.getStatus().getCode(), sre.getStatus().getDescription(), sre);
@@ -304,6 +311,9 @@ public class GrpcEngineGateway implements EngineGateway {
                 listener.onNodeFailed(caseId, activeNode, msg);
                 updateTicketOutcome(caseId, "FAILED", null);
             }
+        } finally {
+            rpc.detach(previous);
+            rpc.cancel(null);
         }
     }
 

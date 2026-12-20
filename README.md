@@ -41,7 +41,7 @@ ResolvOS is an enterprise-grade autonomous dispute and case resolution platform 
 
 ### 5. Gapless WebSocket Streaming & Monotonic Event Sequencing
 - Every case execution event increments a strictly monotonic sequence counter on the ticket (`eventSeq`: 1, 2, 3...).
-- Broadcasts are dispatched across case-level (`/ws/cases/{id}`) and tenant-level (`/ws/tenant/{id}`) WebSocket channels with heartbeat ping frames.
+- Broadcasts are dispatched across case-level (`/ws/cases/{id}`) and tenant-level (`/ws/tenant`) WebSocket channels with heartbeat ping frames.
 - Reconnecting clients fetch a snapshot from `GET /api/tickets/{id}` containing `lastSeq`. Buffered events where `seq <= lastSeq` are discarded, ensuring zero duplicate or missing node transitions.
 
 ---
@@ -155,4 +155,4 @@ All requests must include an `Authorization: Bearer <token>` header (or use basi
 ### Realtime WebSocket Channels
 Both channels require `?access_token=<access token>`: `401` without a valid token, `403` for another tenant.
 - `/ws/cases/{caseId}`: Streams real-time case progression events (`NODE_STARTED`, `NODE_COMPLETED`, `HITL_REQUIRED`, `CASE_COMPLETED`).
-- `/ws/tenant/{tenantId}`: Streams tenant-wide updates, new escalations, and status changes.
+- `/ws/tenant`: Streams tenant-wide updates, new escalations, and status changes.
