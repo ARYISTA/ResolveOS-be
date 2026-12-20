@@ -1,9 +1,7 @@
 package com.resolvos.metrics;
 
 import com.resolvos.metrics.dto.DashboardMetricsResponse;
-import com.resolvos.tenant.Tenant;
 import com.resolvos.tenant.TenantContext;
-import com.resolvos.tenant.TenantRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,11 +18,9 @@ import java.util.*;
 public class MetricsService {
 
     private final JdbcTemplate jdbcTemplate;
-    private final TenantRepository tenantRepository;
 
-    public MetricsService(JdbcTemplate jdbcTemplate, TenantRepository tenantRepository) {
+    public MetricsService(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
-        this.tenantRepository = tenantRepository;
     }
 
     public DashboardMetricsResponse getMetrics(UUID tenantId) {
@@ -59,19 +55,10 @@ public class MetricsService {
                 "SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE tenant_id = ? AND status = 'SUCCESS'",
                 BigDecimal.class, tenantId);
         if (totalRefunded == null) totalRefunded = BigDecimal.ZERO;
-        if (totalRefunded.compareTo(BigDecimal.ZERO) == 0 && autoResolved > 0) {
-            BigDecimal approvedFallback = jdbcTemplate.queryForObject(
-                    "SELECT COALESCE(SUM(requested_amount), 0) FROM tickets WHERE tenant_id = ? AND status = 'COMPLETED' AND (outcome IS NULL OR outcome IN ('AUTO_APPROVED', 'HUMAN_APPROVED'))",
-                    BigDecimal.class, tenantId);
-            if (approvedFallback != null && approvedFallback.compareTo(BigDecimal.ZERO) > 0) {
-                totalRefunded = approvedFallback;
-            }
-        }
-
         Double avgMsDouble = jdbcTemplate.queryForObject(
                 "SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (completed_at - created_at)) * 1000), 0) FROM tickets WHERE tenant_id = ? AND completed_at IS NOT NULL",
                 Double.class, tenantId);
-        long avgResolutionMs = avgMsDouble != null && avgMsDouble > 0 ? Math.round(avgMsDouble) : (totalCases > 0 ? 4530L : 0L);
+        long avgResolutionMs = avgMsDouble != null && avgMsDouble > 0 ? Math.round(avgMsDouble) : 0L; // 0: nothing measured yet
 
         int pctAuto = totalCases > 0 ? (int) Math.round((double) autoResolved * 100 / totalCases) : 0;
         int pctRej = totalCases > 0 ? (int) Math.round((double) rejected * 100 / totalCases) : 0;
@@ -119,19 +106,18 @@ public class MetricsService {
         }, tenantId);
 
         List<StageConfig> stages = List.of(
-                new StageConfig("INTAKE", "Intake", 420L),
-                new StageConfig("VALIDATION", "Validation", 180L),
-                new StageConfig("POLICY_RETRIEVAL", "Policy retrieval", 1250L),
-                new StageConfig("DECISION", "Decision (LLM)", 1680L),
-                new StageConfig("RISK", "Risk classification", 340L),
-                new StageConfig("ENFORCEMENT", "Policy enforcement", 210L),
-                new StageConfig("EXECUTION", "Execution", 450L)
+                new StageConfig("INTAKE", "Intake"),
+                new StageConfig("VALIDATION", "Validation"),
+                new StageConfig("POLICY_RETRIEVAL", "Policy retrieval"),
+                new StageConfig("DECISION", "Decision (LLM)"),
+                new StageConfig("RISK", "Risk classification"),
+                new StageConfig("ENFORCEMENT", "Policy enforcement"),
+                new StageConfig("EXECUTION", "Execution")
         );
 
         List<DashboardMetricsResponse.StageLatencyDto> latencies = stages.stream()
                 .map(sc -> {
-                    long lat = dbAverages.getOrDefault(sc.stage, sc.baseline);
-                    if (lat <= 0) lat = sc.baseline;
+                    long lat = dbAverages.getOrDefault(sc.stage, 0L); // 0: nothing measured yet
                     return new DashboardMetricsResponse.StageLatencyDto(sc.stage, sc.stage, sc.label, lat, lat);
                 })
                 .toList();
@@ -151,25 +137,11 @@ public class MetricsService {
         );
     }
 
-    public UUID resolveTenantId(String tenantIdOrSlug) {
-        String ctxTenant = TenantContext.getTenantId();
-        if (ctxTenant != null && !ctxTenant.isBlank()) {
-            try {
-                return UUID.fromString(ctxTenant);
-            } catch (IllegalArgumentException ignored) {}
-        }
-        if (tenantIdOrSlug != null && !tenantIdOrSlug.isBlank()) {
-            try {
-                return UUID.fromString(tenantIdOrSlug);
-            } catch (IllegalArgumentException e) {
-                return tenantRepository.findBySlug(tenantIdOrSlug)
-                        .map(Tenant::getId)
-                        .orElse(null);
-            }
-        }
-        // Fallback: first tenant
-        return tenantRepository.findAll().stream().findFirst().map(Tenant::getId).orElse(null);
+    /** The caller's own tenant, or null. A tenant named in the request is never used. */
+    public UUID currentTenantId() {
+        String tenantId = TenantContext.getTenantId();
+        return tenantId != null && !tenantId.isBlank() ? UUID.fromString(tenantId) : null;
     }
 
-    private record StageConfig(String stage, String label, long baseline) {}
+    private record StageConfig(String stage, String label) {}
 }

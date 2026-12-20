@@ -13,22 +13,19 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.ByteBuffer;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 
 @Component
 public class CaseWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(CaseWebSocketHandler.class);
 
-    private final ConcurrentMap<String, Set<WebSocketSession>> caseSessions = new ConcurrentHashMap<>();
+    private final ChannelSessions<String> sessions = new ChannelSessions<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         String caseId = resolveCaseId(session);
         if (caseId != null) {
-            caseSessions.computeIfAbsent(caseId, k -> ConcurrentHashMap.newKeySet()).add(session);
+            sessions.add(caseId, session);
             log.debug("WebSocket connected to case channel: {}", caseId);
         } else {
             log.warn("WebSocket connected to case channel without resolvable caseId, closing session");
@@ -42,13 +39,7 @@ public class CaseWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String caseId = resolveCaseId(session);
         if (caseId != null) {
-            Set<WebSocketSession> sessions = caseSessions.get(caseId);
-            if (sessions != null) {
-                sessions.remove(session);
-                if (sessions.isEmpty()) {
-                    caseSessions.remove(caseId);
-                }
-            }
+            sessions.remove(caseId, session);
         }
     }
 
@@ -64,41 +55,12 @@ public class CaseWebSocketHandler extends TextWebSocketHandler {
 
     public void broadcast(String caseId, String payload) {
         if (caseId == null || payload == null) return;
-        Set<WebSocketSession> sessions = caseSessions.get(caseId);
-        if (sessions == null || sessions.isEmpty()) return;
-
-        TextMessage message = new TextMessage(payload);
-        for (WebSocketSession session : sessions) {
-            if (session.isOpen()) {
-                try {
-                    session.sendMessage(message);
-                } catch (IOException e) {
-                    log.warn("Failed to send case event to session {}: {}", session.getId(), e.getMessage());
-                    try {
-                        session.close(CloseStatus.SESSION_NOT_RELIABLE);
-                    } catch (IOException ignored) {}
-                    sessions.remove(session);
-                }
-            }
-        }
+        sessions.send(caseId, new TextMessage(payload));
     }
 
     @Scheduled(fixedDelay = 25000)
     public void sendPings() {
-        PingMessage ping = new PingMessage(ByteBuffer.wrap(new byte[]{1}));
-        for (Set<WebSocketSession> sessions : caseSessions.values()) {
-            for (WebSocketSession s : sessions) {
-                if (s.isOpen()) {
-                    try {
-                        s.sendMessage(ping);
-                    } catch (Exception e) {
-                        try {
-                            s.close();
-                        } catch (IOException ignored) {}
-                    }
-                }
-            }
-        }
+        sessions.sendToAll(new PingMessage(ByteBuffer.wrap(new byte[]{1})));
     }
 
     private String resolveCaseId(WebSocketSession session) {

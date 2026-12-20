@@ -1,6 +1,8 @@
 package com.resolvos.realtime;
 
 import com.resolvos.auth.JwtService;
+import com.resolvos.tenant.TenantContext;
+import com.resolvos.ticket.TicketRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -13,15 +15,18 @@ import org.springframework.web.socket.server.HandshakeInterceptor;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.UUID;
 
 @Component
 public class WsHandshakeInterceptor implements HandshakeInterceptor {
 
     private static final Logger log = LoggerFactory.getLogger(WsHandshakeInterceptor.class);
     private final JwtService jwtService;
+    private final TicketRepository ticketRepository;
 
-    public WsHandshakeInterceptor(JwtService jwtService) {
+    public WsHandshakeInterceptor(JwtService jwtService, TicketRepository ticketRepository) {
         this.jwtService = jwtService;
+        this.ticketRepository = ticketRepository;
     }
 
     @Override
@@ -41,10 +46,6 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
         String token = extractQueryParam(query, "access_token");
 
         if (token == null || token.isBlank()) {
-            // For case-specific channels where frontend might connect without query param
-            if (path != null && path.contains("/ws/cases/")) {
-                return true;
-            }
             log.warn("WebSocket handshake rejected: missing access_token query param");
             response.setStatusCode(HttpStatus.UNAUTHORIZED);
             return false;
@@ -55,9 +56,14 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
             String tenantId = jwt.getClaimAsString("tenantId");
             String role = jwt.getClaimAsString("role");
 
-            if (tenantId != null) {
-                attributes.put("tenantId", tenantId);
+            // Every channel carries one tenant's data, so a token without a tenant opens none.
+            Object caseId = attributes.get("caseId");
+            if (tenantId == null || (caseId != null && !ownsCase(tenantId, caseId.toString()))) {
+                log.warn("WebSocket handshake rejected: channel does not belong to the caller's tenant");
+                response.setStatusCode(HttpStatus.FORBIDDEN);
+                return false;
             }
+            attributes.put("tenantId", tenantId);
             if (role != null) {
                 attributes.put("role", role);
             }
@@ -74,6 +80,21 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                WebSocketHandler wsHandler, Exception exception) {
         // Redact query string in any handshake logs
+    }
+
+    private boolean ownsCase(String tenantId, String caseId) {
+        UUID id;
+        try {
+            id = UUID.fromString(caseId);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        TenantContext.setTenantId(tenantId);
+        try {
+            return ticketRepository.findByIdAndTenantId(id, UUID.fromString(tenantId)).isPresent();
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     private String extractQueryParam(String query, String name) {
