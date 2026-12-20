@@ -47,3 +47,41 @@ jobs:
           path: target/surefire-reports/
           retention-days: 14
           if-no-files-found: warn
+
+  live-engine:
+    name: Workflow with the real Python engine (mock model, mock payments)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Needs the engine version that checks SERVICE_AUTH_TOKEN: merge engine changes first.
+      - name: Check out the engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ARYISTA/ResolveOS-engine
+          ref: main
+          path: engine
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install the engine
+        working-directory: engine
+        run: uv sync --frozen --python 3.12
+
+      - name: Run the cross-repository tests
+        env:
+          RESOLVOS_ENGINE_PYTHON: ${{ github.workspace }}/engine/.venv/bin/python
+        run: mvn -B -ntp test -Dtest='EngineInteropTest,LiveEngineWorkflowIntegrationTest'
