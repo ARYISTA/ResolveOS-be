@@ -5,6 +5,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import java.util.TimeZone;
+
 /**
  * Base class for all integration tests requiring PostgreSQL with pgvector.
  * Uses a single shared container per test run (static) for speed.
@@ -15,6 +17,8 @@ public abstract class AbstractIntegrationTest {
     static final PostgreSQLContainer<?> POSTGRES;
 
     static {
+        // Tests also connect without the application, which would otherwise set this (see UtcTimeZone).
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         POSTGRES = new PostgreSQLContainer<>(DockerImageName.parse("pgvector/pgvector:pg16")
                 .asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName("resolvos_test")
