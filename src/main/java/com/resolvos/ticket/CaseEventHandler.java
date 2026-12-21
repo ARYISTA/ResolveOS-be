@@ -120,7 +120,8 @@ public class CaseEventHandler implements EngineEventListener {
                 .orElse(new CaseNodeRun(caseId, node, "FAILED"));
         run.setStatus("FAILED");
         run.setCompletedAt(Instant.now());
-        run.setOutput("{\"error\":\"" + (error != null ? error.replace("\"", "'") : "Unknown failure") + "\"}");
+        // Serialized, not concatenated: a line break or backslash would make the JSON invalid and undo the failure
+        run.setOutput(objectMapper.writeValueAsString(Map.of("error", error != null ? error : "Unknown failure")));
         caseNodeRunRepository.save(run);
 
         Map<String, Object> event = new HashMap<>();
