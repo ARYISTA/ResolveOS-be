@@ -8,18 +8,14 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
-import java.io.IOException;
-import java.util.Collections;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class TenantWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(TenantWebSocketHandler.class);
 
-    private final ConcurrentHashMap<UUID, Set<WebSocketSession>> tenantSessions = new ConcurrentHashMap<>();
+    private final ChannelSessions<UUID> sessions = new ChannelSessions<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
@@ -27,8 +23,7 @@ public class TenantWebSocketHandler extends TextWebSocketHandler {
         if (tenantIdStr != null) {
             try {
                 UUID tenantId = UUID.fromString(tenantIdStr);
-                tenantSessions.computeIfAbsent(tenantId, k -> Collections.newSetFromMap(new ConcurrentHashMap<>()))
-                        .add(session);
+                sessions.add(tenantId, session);
                 log.debug("WebSocket connection opened for tenant {}", tenantId);
             } catch (IllegalArgumentException ignored) {}
         }
@@ -40,36 +35,12 @@ public class TenantWebSocketHandler extends TextWebSocketHandler {
         if (tenantIdStr != null) {
             try {
                 UUID tenantId = UUID.fromString(tenantIdStr);
-                Set<WebSocketSession> sessions = tenantSessions.get(tenantId);
-                if (sessions != null) {
-                    sessions.remove(session);
-                    if (sessions.isEmpty()) {
-                        tenantSessions.remove(tenantId);
-                    }
-                }
+                sessions.remove(tenantId, session);
             } catch (IllegalArgumentException ignored) {}
         }
     }
 
     public void broadcast(UUID tenantId, String messageJson) {
-        Set<WebSocketSession> sessions = tenantSessions.get(tenantId);
-        if (sessions == null || sessions.isEmpty()) {
-            return;
-        }
-
-        TextMessage textMessage = new TextMessage(messageJson);
-        for (WebSocketSession s : sessions) {
-            if (s.isOpen()) {
-                try {
-                    s.sendMessage(textMessage);
-                } catch (IOException e) {
-                    log.warn("Failed to send WebSocket message to session {}, closing", s.getId());
-                    try {
-                        s.close(CloseStatus.SERVER_ERROR);
-                    } catch (IOException ignored) {}
-                    sessions.remove(s);
-                }
-            }
-        }
+        sessions.send(tenantId, new TextMessage(messageJson));
     }
 }

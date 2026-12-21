@@ -3,6 +3,9 @@ package com.resolvos.realtime;
 import com.resolvos.auth.JwtService;
 import com.resolvos.auth.Role;
 import com.resolvos.auth.User;
+import com.resolvos.tenant.TenantContext;
+import com.resolvos.ticket.Ticket;
+import com.resolvos.ticket.TicketRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,6 +20,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +33,9 @@ class WsHandshakeInterceptorTest {
     private JwtService jwtService;
 
     @Mock
+    private TicketRepository ticketRepository;
+
+    @Mock
     private ServerHttpRequest request;
 
     @Mock
@@ -38,7 +45,7 @@ class WsHandshakeInterceptorTest {
 
     @BeforeEach
     void setUp() {
-        interceptor = new WsHandshakeInterceptor(jwtService);
+        interceptor = new WsHandshakeInterceptor(jwtService, ticketRepository);
     }
 
     @Test
@@ -92,5 +99,49 @@ class WsHandshakeInterceptorTest {
 
         assertThat(result).isFalse();
         verify(response).setStatusCode(HttpStatus.UNAUTHORIZED);
+    }
+
+    // ─── Case channel ───────────────────────────────────────────────────────
+
+    @Test
+    void caseChannelWithoutTokenIsRejectedWith401() {
+        assertThat(connectToCase(UUID.randomUUID().toString(), null)).isFalse();
+        verify(response).setStatusCode(HttpStatus.UNAUTHORIZED);
+        verifyNoInteractions(ticketRepository);
+    }
+
+    @Test
+    void caseChannelAcceptsTheOwningTenantAndLooksItUpUnderThatTenant() {
+        UUID tenantId = UUID.randomUUID();
+        UUID caseId = UUID.randomUUID();
+        when(ticketRepository.findByIdAndTenantId(caseId, tenantId)).thenAnswer(call -> {
+            assertThat(TenantContext.getTenantId()).isEqualTo(tenantId.toString());
+            return Optional.of(mock(Ticket.class));
+        });
+
+        assertThat(connectToCase(caseId.toString(), tenantId)).isTrue();
+        assertThat(TenantContext.getTenantId()).isNull();
+    }
+
+    @Test
+    void caseChannelOfAnotherTenantIsRejectedWith403() {
+        assertThat(connectToCase(UUID.randomUUID().toString(), UUID.randomUUID())).isFalse();
+        verify(response).setStatusCode(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void malformedCaseIdIsRejectedWith403() {
+        assertThat(connectToCase("not-a-uuid", UUID.randomUUID())).isFalse();
+        verify(response).setStatusCode(HttpStatus.FORBIDDEN);
+    }
+
+    private boolean connectToCase(String caseId, UUID tenantId) {
+        String query = tenantId != null ? "?access_token=good" : "";
+        when(request.getURI()).thenReturn(URI.create("http://localhost:8080/ws/cases/" + caseId + query));
+        if (tenantId != null) {
+            when(jwtService.validateAccessToken("good")).thenReturn(new Jwt("good", Instant.now(), Instant.now().plusSeconds(60),
+                    Map.of("alg", "HS256"), Map.of("sub", "a@b.c", "role", "REVIEWER", "tenantId", tenantId.toString())));
+        }
+        return interceptor.beforeHandshake(request, response, null, new HashMap<>());
     }
 }

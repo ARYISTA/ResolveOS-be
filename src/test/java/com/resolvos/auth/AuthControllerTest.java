@@ -103,6 +103,7 @@ class AuthControllerTest {
 
         RefreshToken storedToken = new RefreshToken(userId, hash, Instant.now().plus(7, ChronoUnit.DAYS));
         when(refreshTokens.findByTokenHash(hash)).thenReturn(Optional.of(storedToken));
+        when(refreshTokens.revokeUnused(storedToken.getId())).thenReturn(1);
         when(users.findById(userId)).thenReturn(Optional.of(user));
         when(jwtService.generateAccessToken(user)).thenReturn("new-access-token");
         when(jwtService.generateRawRefreshToken()).thenReturn(UUID.randomUUID().toString());
@@ -116,11 +117,27 @@ class AuthControllerTest {
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(result.getBody()).isNotNull();
         assertThat(result.getBody().token()).isEqualTo("new-access-token");
-        assertThat(storedToken.isRevoked()).isTrue();
+        verify(refreshTokens).revokeUnused(storedToken.getId());
 
         Cookie newCookie = response.getCookie("refresh_token");
         assertThat(newCookie).isNotNull();
         assertThat(newCookie.getValue()).isNotEqualTo(rawRefresh);
+    }
+
+    @Test
+    void theSecondOfTwoSimultaneousRefreshesReturns401() {
+        String rawRefresh = UUID.randomUUID().toString();
+        String hash = AuthController.hashToken(rawRefresh);
+        RefreshToken token = new RefreshToken(UUID.randomUUID(), hash, Instant.now().plus(7, ChronoUnit.DAYS));
+        when(refreshTokens.findByTokenHash(hash)).thenReturn(Optional.of(token));
+        when(refreshTokens.revokeUnused(token.getId())).thenReturn(0); // the other request was faster
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setCookies(new Cookie("refresh_token", rawRefresh));
+
+        assertThat(controller.refresh(request, new MockHttpServletResponse()).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(refreshTokens, never()).save(any());
+        verifyNoInteractions(jwtService);
     }
 
     @Test

@@ -99,6 +99,8 @@ class CaseSequenceAndReconnectIntegrationTest extends AbstractIntegrationTest {
         assertThat(createResponse.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         UUID ticketId = createResponse.getBody().caseId();
         assertThat(createResponse.getBody().eventSeq()).isEqualTo(0L);
+        // An engine run moves a case on only while it is PROCESSING, as after POST /resolve
+        jdbc.update("UPDATE tickets SET status = 'PROCESSING' WHERE id = ?", ticketId);
 
         // Step 1: INTAKE started -> seq 1
         caseEventHandler.onNodeStarted(ticketId, "INTAKE");
@@ -130,6 +132,7 @@ class CaseSequenceAndReconnectIntegrationTest extends AbstractIntegrationTest {
         caseEventHandler.onHitlResolved(ticketId, "APPROVED", "senior_reviewer", new BigDecimal("1500.00"), "Verified");
         Ticket t6 = ticketRepository.findById(ticketId).orElseThrow();
         assertThat(t6.getEventSeq()).isEqualTo(6L);
+        jdbc.update("UPDATE tickets SET status = 'PROCESSING' WHERE id = ?", ticketId); // as ReviewService does
 
         // Step 7: Case completed -> seq 7
         caseEventHandler.onCaseCompleted(ticketId, "ALLOW", "REF-998877", new BigDecimal("1500.00"));
@@ -141,6 +144,25 @@ class CaseSequenceAndReconnectIntegrationTest extends AbstractIntegrationTest {
         caseEventHandler.onAuditEvent(ticketId, "REFUND_EXECUTED", "PaymentGateway", "PENDING", "SUCCESS");
         Ticket t8 = ticketRepository.findById(ticketId).orElseThrow();
         assertThat(t8.getEventSeq()).isEqualTo(8L);
+    }
+
+    @Test
+    @DisplayName("A late event from an engine run never overwrites a decision made meanwhile")
+    void lateEngineEventsDoNotOverwriteNewerStates() {
+        UUID ticketId = ticketController.createTicket(new CreateTicketRequest(
+                customerId, transactionId, "Late event check", new BigDecimal("1500.00"),
+                "banking", null, "Rahul Verma", "VIP", new BigDecimal("1500.00"),
+                null, null, false, null, null, null), auth).getBody().caseId();
+
+        // A reviewer decided first; events from the earlier run arrive afterwards
+        jdbc.update("UPDATE tickets SET status = 'COMPLETED', outcome = 'HUMAN_APPROVED' WHERE id = ?", ticketId);
+        caseEventHandler.onHitlRequired(ticketId, "late", "HIGH");
+        caseEventHandler.onNodeFailed(ticketId, "RISK", "late");
+
+        Ticket ticket = ticketRepository.findById(ticketId).orElseThrow();
+        assertThat(ticket.getStatus()).isEqualTo("COMPLETED");
+        assertThat(ticket.getOutcome()).isEqualTo("HUMAN_APPROVED");
+        assertThat(ticket.getEventSeq()).isEqualTo(2L);
     }
 
     @Test

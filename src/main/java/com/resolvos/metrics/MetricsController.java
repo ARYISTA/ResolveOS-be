@@ -7,7 +7,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/metrics")
@@ -23,9 +22,7 @@ public class MetricsController {
     public ResponseEntity<DashboardMetricsResponse> getSummary(
             @RequestParam(required = false) String tenantId,
             @RequestParam(required = false) String companyId) {
-        String effectiveTenant = tenantId != null && !tenantId.isBlank() ? tenantId : companyId;
-        UUID resolvedTenantId = metricsService.resolveTenantId(effectiveTenant);
-        DashboardMetricsResponse response = metricsService.getMetrics(resolvedTenantId);
+        DashboardMetricsResponse response = metricsService.getMetrics(metricsService.currentTenantId());
         return ResponseEntity.ok(response);
     }
 }

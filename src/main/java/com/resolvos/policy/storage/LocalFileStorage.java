@@ -54,7 +54,7 @@ public class LocalFileStorage implements StorageService {
     }
 
     private String sanitizeFilename(String filename) {
-        if (filename == null || filename.isBlank()) {
+        if (filename == null || filename.isBlank() || filename.matches("\\.+")) {
             return "document.pdf";
         }
         return filename.replaceAll("[^a-zA-Z0-9._-]", "_");

@@ -57,7 +57,4 @@ public class OutboxEvent {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getProcessedAt() { return processedAt; }
 
-    public void setStatus(String status) { this.status = status; }
-    public void incrementAttempts() { this.attempts++; }
-    public void setProcessedAt(Instant processedAt) { this.processedAt = processedAt; }
 }

@@ -1,11 +1,8 @@
 package com.resolvos.engine.sim;
 
 import com.resolvos.audit.AuditService;
-import com.resolvos.common.error.ApiException;
-import com.resolvos.customer.Customer;
 import com.resolvos.customer.Transaction;
-import com.resolvos.enforcement.EnforcementCheck;
-import com.resolvos.enforcement.EnforcementContext;
+import com.resolvos.enforcement.EnforcementService;
 import com.resolvos.enforcement.PolicyEnforcementPoint;
 import com.resolvos.enforcement.Verdict;
 import com.resolvos.engine.EngineEventListener;
@@ -14,8 +11,6 @@ import com.resolvos.engine.ResolveCaseRequest;
 import com.resolvos.engine.ResumeCaseRequest;
 import com.resolvos.policy.retrieval.PolicyReference;
 import com.resolvos.policy.retrieval.PolicyRetrievalService;
-import com.resolvos.refund.Refund;
-import com.resolvos.refund.RefundRepository;
 import com.resolvos.refund.RefundService;
 import com.resolvos.review.HumanReview;
 import com.resolvos.review.HumanReviewRepository;
@@ -25,8 +20,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -40,41 +33,32 @@ public class SimulatedEngineGateway implements EngineGateway {
 
     private final CaseValidationService validationService;
     private final PolicyRetrievalService retrievalService;
-    private final PolicyEnforcementPoint pep;
+    private final EnforcementService enforcementService;
     private final RefundService refundService;
     private final AuditService auditService;
     private final AiDecisionRepository aiDecisionRepository;
     private final RiskAssessmentRepository riskAssessmentRepository;
-    private final EnforcementResultRepository enforcementResultRepository;
     private final HumanReviewRepository humanReviewRepository;
-    private final RefundRepository refundRepository;
     private final TicketRepository ticketRepository;
-    private final ObjectMapper objectMapper;
 
     public SimulatedEngineGateway(CaseValidationService validationService,
                                   PolicyRetrievalService retrievalService,
-                                  PolicyEnforcementPoint pep,
+                                  EnforcementService enforcementService,
                                   RefundService refundService,
                                   AuditService auditService,
                                   AiDecisionRepository aiDecisionRepository,
                                   RiskAssessmentRepository riskAssessmentRepository,
-                                  EnforcementResultRepository enforcementResultRepository,
                                   HumanReviewRepository humanReviewRepository,
-                                  RefundRepository refundRepository,
-                                  TicketRepository ticketRepository,
-                                  ObjectMapper objectMapper) {
+                                  TicketRepository ticketRepository) {
         this.validationService = validationService;
         this.retrievalService = retrievalService;
-        this.pep = pep;
+        this.enforcementService = enforcementService;
         this.refundService = refundService;
         this.auditService = auditService;
         this.aiDecisionRepository = aiDecisionRepository;
         this.riskAssessmentRepository = riskAssessmentRepository;
-        this.enforcementResultRepository = enforcementResultRepository;
         this.humanReviewRepository = humanReviewRepository;
-        this.refundRepository = refundRepository;
         this.ticketRepository = ticketRepository;
-        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -100,7 +84,7 @@ public class SimulatedEngineGateway implements EngineGateway {
         t0 = System.currentTimeMillis();
         listener.onNodeStarted(req.caseId(), "VALIDATION");
         CaseValidationService.ValidationResult valResult = validationService.validate(
-                req.tenantId(), req.customerId(), req.transactionId(), req.requestedAmount()
+                req.tenantId(), req.caseId(), req.customerId(), req.transactionId(), req.requestedAmount()
         );
         Map<String, Object> valOutput = Map.of(
                 "checks", valResult.checks(),
@@ -212,47 +196,12 @@ public class SimulatedEngineGateway implements EngineGateway {
         t0 = System.currentTimeMillis();
         listener.onNodeStarted(req.caseId(), "ENFORCEMENT");
 
-        Customer cust = valResult.customer();
-        List<UUID> chunkTenantIds = citations.stream().map(c -> req.tenantId()).toList();
-        BigDecimal customerRefunds = calculateCustomerPeriodRefunds(req.customerId(), settings.getRefundPeriodDays());
-
-        boolean txnWindowCheckPassed = valResult.checks().stream()
-                .anyMatch(c -> "TRANSACTION_WINDOW".equals(c.rule()) && c.passed());
-        boolean duplicateCheckFailed = valResult.checks().stream()
-                .anyMatch(c -> "DUPLICATE_CHECK".equals(c.rule()) && !c.passed());
-
-        EnforcementContext ctx = new EnforcementContext(
-                "APPROVE_REFUND",
-                req.requestedAmount(),
-                confidence,
-                riskLevel,
-                req.tenantId(),
-                cust != null ? cust.getTenantId() : null,
-                txn != null ? txn.getTenantId() : null,
-                chunkTenantIds,
-                citations.size(),
-                txn != null ? txn.getAmount() : null,
-                customerRefunds,
-                settings.getMaxRefundPerCustomer(),
-                txn != null,
-                cust != null && txn != null && txn.getCustomerId().equals(cust.getId()),
-                txnWindowCheckPassed,
-                duplicateCheckFailed,
-                settings.getMinConfidence(),
-                settings.getAutoApproveLimit(),
-                settings.getHitlTriggerLimit()
+        PolicyEnforcementPoint.PepResult pepResult = enforcementService.enforce(
+                req.tenantId(), req.caseId(), req.traceId(),
+                new EnforcementService.Recommendation("APPROVE_REFUND", req.requestedAmount(), confidence, riskLevel),
+                valResult,
+                citations.stream().map(c -> req.tenantId()).toList()
         );
-
-        PolicyEnforcementPoint.PepResult pepResult = pep.evaluate(ctx);
-        saveEnforcementResult(req.caseId(), pepResult.verdict().name(), pepResult.checks(), pepResult.reason());
-
-        for (EnforcementCheck check : pepResult.checks()) {
-            auditService.logEvent(
-                    req.tenantId(), req.caseId(), "Policy Enforcement Point", "SYSTEM",
-                    "RULE_CHECKED", null, null, req.traceId(),
-                    Map.of("rule", check.rule(), "passed", check.passed(), "reason", check.reason())
-            );
-        }
         listener.onAuditEvent(req.caseId(), "RULE_CHECKED", "Policy Enforcement Point", null, null);
 
         Map<String, Object> enfOutput = Map.of(
@@ -376,14 +325,6 @@ public class SimulatedEngineGateway implements EngineGateway {
         riskAssessmentRepository.save(new RiskAssessment(UUID.randomUUID(), ticketId, level, factors));
     }
 
-    private void saveEnforcementResult(UUID ticketId, String verdict, List<EnforcementCheck> checks, String reason) {
-        String json = "[]";
-        try {
-            json = objectMapper.writeValueAsString(checks);
-        } catch (Exception ignored) {}
-        enforcementResultRepository.save(new EnforcementResult(ticketId, verdict, json, reason));
-    }
-
     private void saveHumanReview(UUID ticketId, String status, String reason, String riskLevel) {
         HumanReview review = humanReviewRepository.findById(ticketId)
                 .orElse(new HumanReview(ticketId, reason, riskLevel));
@@ -394,16 +335,9 @@ public class SimulatedEngineGateway implements EngineGateway {
     }
 
     private void updateTicketOutcome(UUID ticketId, String status, String outcome) {
-        ticketRepository.findById(ticketId).ifPresent(ticket -> {
-            if (status != null) ticket.setStatus(status);
-            if (outcome != null) ticket.setOutcome(outcome);
-            if ("COMPLETED".equals(status)) ticket.setCompletedAt(Instant.now());
-            ticketRepository.save(ticket);
-        });
-    }
-
-    private BigDecimal calculateCustomerPeriodRefunds(UUID customerId, int periodDays) {
-        // Simple period sum or default zero
-        return BigDecimal.ZERO;
+        // Never overwrites a newer state, such as a decision a reviewer made meanwhile
+        if (ticketRepository.finishRun(ticketId, status, outcome) == 0) {
+            log.warn("Case {} is no longer PROCESSING; not moving it to {}", ticketId, status);
+        }
     }
 }

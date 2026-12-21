@@ -57,7 +57,7 @@ class ConcurrencyIntegrationTest extends AbstractIntegrationTest {
         // 3. Seed ticket with ALLOW verdict
         jdbc.update("INSERT INTO tickets (id, tenant_id, case_number, customer_id, transaction_id, message, requested_amount, status, outcome, trace_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())",
                 ticketId, tenantId, "CAS-CONC-01", customerId, transactionId, "Double charge", new BigDecimal("2500.00"), "COMPLETED", "AUTO_APPROVED", "trc-conc-01");
-        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks, reason) VALUES (?, 'ALLOW', '[]'::jsonb, 'Passed all PEP rules')",
+        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, authorized_amount) VALUES (?, 'ALLOW', '[]'::jsonb, 'Passed all PEP rules', 2500.00)",
                 ticketId);
 
         TenantContext.setTenantId(tenantId.toString());

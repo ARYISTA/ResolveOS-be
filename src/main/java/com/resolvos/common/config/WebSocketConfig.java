@@ -31,10 +31,10 @@ public class WebSocketConfig implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(tenantWebSocketHandler, "/ws/tenant")
                 .addInterceptors(wsHandshakeInterceptor)
-                .setAllowedOriginPatterns(corsProperties.frontendOrigin(), "http://localhost:*", "*");
+                .setAllowedOrigins(corsProperties.frontendOrigin());
 
         registry.addHandler(caseWebSocketHandler, "/ws/cases/*")
                 .addInterceptors(wsHandshakeInterceptor)
-                .setAllowedOriginPatterns(corsProperties.frontendOrigin(), "http://localhost:*", "*");
+                .setAllowedOrigins(corsProperties.frontendOrigin());
     }
 }

@@ -19,7 +19,7 @@ public class TenantController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'TENANT_ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     public List<TenantRecord> listTenants() {
         return tenantService.findAll();
     }
@@ -32,7 +32,7 @@ public class TenantController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'TENANT_ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     public TenantRecord getTenantById(@PathVariable UUID id) {
         return tenantService.findById(id);
     }

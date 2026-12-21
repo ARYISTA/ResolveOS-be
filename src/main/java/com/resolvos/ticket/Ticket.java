@@ -1,12 +1,15 @@
 package com.resolvos.ticket;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.DynamicUpdate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
 @Table(name = "tickets")
+// Writes changed columns only: saving a new event_seq must not write back a status read earlier.
+@DynamicUpdate
 public class Ticket {
 
     @Id

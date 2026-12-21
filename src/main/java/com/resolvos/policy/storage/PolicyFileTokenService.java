@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -28,6 +29,19 @@ public class PolicyFileTokenService {
         String payload = tenantId + ":" + policyId + ":" + version + ":" + expiresAtEpochMs;
         String signature = sign(payload);
         return payload + ":" + signature;
+    }
+
+    /** The tenant a valid token was issued for; empty if the token is invalid, expired or for another file. */
+    public Optional<UUID> verifiedTenant(String token, UUID policyId, int version) {
+        if (token == null || token.indexOf(':') < 0) {
+            return Optional.empty();
+        }
+        try {
+            UUID tenantId = UUID.fromString(token.substring(0, token.indexOf(':')));
+            return validateToken(token, tenantId, policyId, version) ? Optional.of(tenantId) : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     public boolean validateToken(String token, UUID tenantId, UUID policyId, int version) {

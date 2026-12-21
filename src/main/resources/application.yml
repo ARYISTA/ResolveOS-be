@@ -67,6 +67,7 @@ resolvos:
   grpc:
     engine-target: ${GRPC_ENGINE_TARGET:localhost:50051}
     deadline-seconds: ${GRPC_ENGINE_DEADLINE_SECONDS:60}
+    service-token: ${SERVICE_AUTH_TOKEN:}   # required by the grpc profile, >= 32 characters
 
 # Disable fixed gRPC port unless the 'grpc' profile activates BackendCallbackGrpcService
 spring.grpc.server.port: 0

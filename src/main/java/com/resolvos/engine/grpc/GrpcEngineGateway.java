@@ -19,9 +19,11 @@ import com.resolvos.ticket.AiDecisionRepository;
 import com.resolvos.ticket.RiskAssessment;
 import com.resolvos.ticket.RiskAssessmentRepository;
 import com.resolvos.ticket.TicketRepository;
+import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
 import jakarta.annotation.PreDestroy;
@@ -70,6 +72,7 @@ public class GrpcEngineGateway implements EngineGateway {
 
     @Autowired
     public GrpcEngineGateway(GrpcEngineProperties properties,
+                             ServiceToken serviceToken,
                              AuditService auditService,
                              AiDecisionRepository aiDecisionRepository,
                              RiskAssessmentRepository riskAssessmentRepository,
@@ -78,7 +81,8 @@ public class GrpcEngineGateway implements EngineGateway {
                              JdbcTemplate jdbcTemplate,
                              ObjectMapper objectMapper) {
         this(
-                ManagedChannelBuilder.forTarget(properties.engineTarget()).usePlaintext().build(),
+                ManagedChannelBuilder.forTarget(properties.engineTarget()).usePlaintext()
+                        .intercept(MetadataUtils.newAttachHeadersInterceptor(serviceToken.headers())).build(),
                 true,
                 properties.deadlineSeconds(),
                 auditService,
@@ -194,6 +198,9 @@ public class GrpcEngineGateway implements EngineGateway {
         BigDecimal lastRefundAmount = null;
         String humanDecision = null;
 
+        // If an event cannot be accepted, the engine must not carry on to the refund.
+        Context.CancellableContext rpc = Context.current().withCancellation();
+        Context previous = rpc.attach();
         try {
             Iterator<EngineEvent> events = call.get();
             while (events.hasNext()) {
@@ -215,9 +222,13 @@ public class GrpcEngineGateway implements EngineGateway {
                                     "POLICY_RETRIEVED", null, null, traceId, Map.of("citationsCount", count));
                             listener.onAuditEvent(caseId, "POLICY_RETRIEVED", "Retrieval Agent", null, null);
                         } else if ("DECISION".equals(node)) {
-                            String dec = String.valueOf(output.getOrDefault("decision", "APPROVE_REFUND"));
-                            BigDecimal recAmt = toBigDecimal(output.get("recommendedAmount"), BigDecimal.ZERO);
-                            BigDecimal conf = toBigDecimal(output.get("confidence"), new BigDecimal("0.850"));
+                            String dec = output.get("decision") instanceof String d ? d : null;
+                            BigDecimal recAmt = toBigDecimal(output.get("recommendedAmount"), null);
+                            BigDecimal conf = toBigDecimal(output.get("confidence"), null);
+                            if (dec == null || recAmt == null || conf == null) {
+                                // Never fill in a decision the engine did not make
+                                throw Status.INTERNAL.withDescription("engine sent an incomplete decision").asRuntimeException();
+                            }
                             String summary = String.valueOf(output.getOrDefault("reasoningSummary", ""));
 
                             aiDecisionRepository.findByTicketId(caseId).ifPresent(aiDecisionRepository::delete);
@@ -228,7 +239,7 @@ public class GrpcEngineGateway implements EngineGateway {
                                     Map.of("decision", dec, "recommendedAmount", recAmt));
                             listener.onAuditEvent(caseId, "AI_DECISION_GENERATED", "Decision Agent", null, null);
                         } else if ("RISK".equals(node)) {
-                            String level = String.valueOf(output.getOrDefault("riskLevel", "LOW"));
+                            String level = String.valueOf(output.getOrDefault("riskLevel", "HIGH"));
                             List<String> factors = extractStringList(output.get("riskFactors"));
                             riskAssessmentRepository.findByTicketId(caseId).ifPresent(riskAssessmentRepository::delete);
                             riskAssessmentRepository.save(new RiskAssessment(
@@ -288,6 +299,9 @@ public class GrpcEngineGateway implements EngineGateway {
                     case EVENT_NOT_SET -> log.warn("Received EngineEvent with no payload for case {}", caseId);
                 }
             }
+            if (!terminalEmitted) {
+                throw Status.INTERNAL.withDescription("engine ended without an outcome").asRuntimeException();
+            }
         } catch (StatusRuntimeException sre) {
             log.error("gRPC stream failed for case {} at node {}: {} ({})",
                     caseId, activeNode, sre.getStatus().getCode(), sre.getStatus().getDescription(), sre);
@@ -297,6 +311,9 @@ public class GrpcEngineGateway implements EngineGateway {
                 listener.onNodeFailed(caseId, activeNode, msg);
                 updateTicketOutcome(caseId, "FAILED", null);
             }
+        } finally {
+            rpc.detach(previous);
+            rpc.cancel(null);
         }
     }
 
@@ -358,11 +375,9 @@ public class GrpcEngineGateway implements EngineGateway {
     }
 
     private void updateTicketOutcome(UUID ticketId, String status, String outcome) {
-        ticketRepository.findById(ticketId).ifPresent(ticket -> {
-            if (status != null) ticket.setStatus(status);
-            if (outcome != null) ticket.setOutcome(outcome);
-            if ("COMPLETED".equals(status)) ticket.setCompletedAt(Instant.now());
-            ticketRepository.save(ticket);
-        });
+        // Never overwrites a newer state, such as a decision a reviewer made meanwhile
+        if (ticketRepository.finishRun(ticketId, status, outcome) == 0) {
+            log.warn("Case {} is no longer PROCESSING; not moving it to {}", ticketId, status);
+        }
     }
 }

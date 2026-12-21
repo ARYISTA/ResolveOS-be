@@ -10,6 +10,7 @@ import com.resolvos.tenant.Tenant;
 import com.resolvos.tenant.TenantContext;
 import com.resolvos.tenant.TenantRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -205,8 +206,7 @@ public class PolicyService {
 
     public SignedUrlResponse generateSignedUrl(UUID policyId, int version) {
         UUID tenantId = requireTenantId();
-        PolicyVersion pv = versionRepository.findByPolicyIdAndVersion(policyId, version)
-                .orElseThrow(() -> ApiException.notFound("Policy version not found: " + policyId + " v" + version));
+        requireOwnVersion(tenantId, policyId, version);
 
         String token = tokenService.generateToken(tenantId, policyId, version);
         String url = "/api/policies/" + policyId + "/versions/" + version + "/file?t=" + token;
@@ -215,22 +215,32 @@ public class PolicyService {
         return new SignedUrlResponse(url, expiresAt);
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Called without a login, so the tenant comes from the signed token. It must be set before the
+     * first query: row-level security hides the policy from a transaction without a tenant.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public byte[] getFileBytes(UUID policyId, int version, String token) {
-        Policy policy = policyRepository.findById(policyId)
-                .orElseThrow(() -> ApiException.notFound("Policy not found: " + policyId));
+        UUID tenantId = tokenService.verifiedTenant(token, policyId, version)
+                .orElseThrow(() -> ApiException.unauthorized("Invalid or expired file access token"));
 
-        if (!tokenService.validateToken(token, policy.getTenantId(), policyId, version)) {
-            throw ApiException.unauthorized("Invalid or expired file access token");
+        String callerTenant = TenantContext.getTenantId();
+        TenantContext.setTenantId(tenantId.toString());
+        PolicyVersion pv;
+        try {
+            pv = requireOwnVersion(tenantId, policyId, version);
+        } finally {
+            if (callerTenant != null) {
+                TenantContext.setTenantId(callerTenant);
+            } else {
+                TenantContext.clear();
+            }
         }
-
-        PolicyVersion pv = versionRepository.findByPolicyIdAndVersion(policyId, version)
-                .orElseThrow(() -> ApiException.notFound("Policy version not found: " + policyId + " v" + version));
 
         try {
             return storageService.load(pv.getFilePath());
         } catch (IOException e) {
-            throw ApiException.notFound("File not found on storage: " + pv.getFilePath());
+            throw ApiException.notFound("Policy file not found");
         }
     }
 
@@ -258,7 +268,7 @@ public class PolicyService {
                             v.getVersion(),
                             v.getUploadedAt().toString(),
                             chunkCount,
-                            v.getFilePath() != null ? v.getFilePath() : "",
+                            v.getFilePath() != null ? v.getFilePath().replaceFirst(".*[/\\\\]", "") : "", // name only
                             v.getPageCount() != null ? v.getPageCount() * 15L : 50L,
                             v.isActive()
                     );
@@ -287,6 +297,14 @@ public class PolicyService {
                 chunkSummaries,
                 policy.getCreatedAt().toString()
         );
+    }
+
+    /** policy_versions has no tenant column, so ownership is checked through the policy. */
+    private PolicyVersion requireOwnVersion(UUID tenantId, UUID policyId, int version) {
+        return policyRepository.findById(policyId)
+                .filter(policy -> tenantId.equals(policy.getTenantId()))
+                .flatMap(policy -> versionRepository.findByPolicyIdAndVersion(policyId, version))
+                .orElseThrow(() -> ApiException.notFound("Policy version not found: " + policyId + " v" + version));
     }
 
     private UUID requireTenantId() {

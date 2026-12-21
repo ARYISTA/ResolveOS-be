@@ -150,14 +150,22 @@ class RefundLimitIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    @DisplayName("A ticket's own unfinished row is not counted, and the amount paid is the amount recorded")
+    @DisplayName("A ticket's own unfinished payment is not counted and is resumed; another amount is refused")
     void ownUnfinishedRow() {
         UUID tenant = tenant("1000.00", 30);
         UUID customer = customer(tenant);
         UUID ticket = ticket(tenant, customer, transaction(tenant, customer, "1000.00"), "1000.00");
-        refundRow(tenant, ticket, "700.00", "PENDING", 0);
+        refundRow(tenant, ticket, "1000.00", "PENDING", 0);
 
         assertPaid(tenant, ticket, "1000.00");
+
+        // The 700.00 may already have been sent, so paying 100.00 instead could pay twice.
+        UUID other = customer(tenant);
+        UUID changed = ticket(tenant, other, transaction(tenant, other, "1000.00"), "100.00");
+        refundRow(tenant, changed, "700.00", "PENDING", 0);
+        assertThatThrownBy(() -> execute(tenant, changed, "100.00"))
+                .isInstanceOf(ApiException.class).hasMessageContaining("unknown outcome");
+        verify(paymentGateway, never()).processRefund(any(), eq(changed), any(), any());
     }
 
     @Test
@@ -204,7 +212,7 @@ class RefundLimitIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    @DisplayName("Refused and declined refunds leave no row and use no capacity")
+    @DisplayName("Refused refunds leave no row, declined refunds are recorded as FAILED, and neither uses capacity")
     void refusalUsesNoCapacity() {
         UUID tenant = tenant("1000.00", 30);
         UUID customer = customer(tenant);
@@ -217,7 +225,9 @@ class RefundLimitIntegrationTest extends AbstractIntegrationTest {
         UUID declined = ticket(tenant, customer, declining, "1000.00");
         assertThatThrownBy(() -> execute(tenant, declined, "1000.00"))
                 .isInstanceOf(ApiException.class).hasMessageContaining("Refund execution failed");
-        assertThat(refundRows(declined)).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM refunds WHERE ticket_id = ?", String.class, declined)).isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_logs WHERE case_id = ? AND action = 'REFUND_FAILED'",
+                Integer.class, declined)).isEqualTo(1);
 
         assertPaid(tenant, ticket(tenant, customer, transaction, "1000.00"), "1000.00");
     }
@@ -557,7 +567,8 @@ class RefundLimitIntegrationTest extends AbstractIntegrationTest {
             INSERT INTO tickets (id, tenant_id, case_number, customer_id, transaction_id, message, requested_amount, status, trace_id)
             VALUES (?, ?, ?, ?, ?, 'Refund limit', ?, 'PROCESSING', 'trc-limit')
             """, id, tenant, "CASE-" + id, customer, transaction, new BigDecimal(amount));
-        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks) VALUES (?, ?, '[]'::jsonb)", id, verdict);
+        jdbc.update("INSERT INTO enforcement_results (ticket_id, verdict, checks, authorized_amount) VALUES (?, ?, '[]'::jsonb, ?)",
+                id, verdict, "ALLOW".equals(verdict) ? new BigDecimal(amount) : null);
         return id;
     }
 

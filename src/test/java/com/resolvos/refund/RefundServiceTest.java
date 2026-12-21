@@ -103,8 +103,8 @@ class RefundServiceTest extends AbstractIntegrationTest {
     void testRefusesAmountAboveApproval() {
         // Authorize with ALLOW for up to 1000.00
         jdbc.update("""
-            INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, created_at)
-            VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', now())
+            INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, authorized_amount, created_at)
+            VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', 1000.00, now())
             """, ticketId);
 
         jdbc.update("""
@@ -128,8 +128,8 @@ class RefundServiceTest extends AbstractIntegrationTest {
     void testConcurrencyProducesExactlyOneRefund() throws Exception {
         // Authorize with ALLOW
         jdbc.update("""
-            INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, created_at)
-            VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', now())
+            INSERT INTO enforcement_results (ticket_id, verdict, checks, reason, authorized_amount, created_at)
+            VALUES (?, 'ALLOW', '[]'::jsonb, 'Approved', 1000.00, now())
             """, ticketId);
 
         jdbc.update("""

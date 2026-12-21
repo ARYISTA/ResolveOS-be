@@ -38,6 +38,7 @@ public abstract class AbstractIntegrationTest {
         // JWT secret for tests (must be >= 32 bytes)
         registry.add("JWT_SECRET", () -> "test-secret-at-least-32-bytes-long!!");
         registry.add("resolvos.jwt.secret", () -> "test-secret-at-least-32-bytes-long!!");
+        registry.add("SERVICE_AUTH_TOKEN", () -> "test-service-token-at-least-32-chars");
         registry.add("FRONTEND_ORIGIN", () -> "http://localhost:3000");
         registry.add("POSTGRES_USER", () -> "resolvos_owner");
         registry.add("POSTGRES_PASSWORD", () -> "test_password");

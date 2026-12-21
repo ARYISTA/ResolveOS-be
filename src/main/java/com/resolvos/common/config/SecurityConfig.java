@@ -51,7 +51,6 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health").permitAll()
                 .requestMatchers("/ws/**").permitAll()  // WebSocket auth handled by WsHandshakeInterceptor
                 .requestMatchers(HttpMethod.GET, "/api/policies/*/versions/*/file").permitAll() // Signed URL iframe access
-                .requestMatchers(HttpMethod.GET, "/api/metrics/summary").permitAll() // Connection health check & metrics
                 .anyRequest().authenticated()
             )
             .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
