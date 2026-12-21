@@ -109,10 +109,11 @@ public class CaseEventHandler implements EngineEventListener {
         Ticket ticket = getTicketOrNull(caseId);
         long seq = 1L;
         if (ticket != null) {
-            ticket.setStatus("FAILED");
             ticket.incrementEventSeq();
             seq = ticket.getEventSeq();
             ticketRepository.save(ticket);
+            // Abandoned outbox events arrive only here; a case that moved on stays as it is
+            ticketRepository.finishRun(caseId, "FAILED", null);
         }
 
         CaseNodeRun run = caseNodeRunRepository.findByTicketIdAndNode(caseId, node)
@@ -139,11 +140,11 @@ public class CaseEventHandler implements EngineEventListener {
         long seq = 1L;
         UUID tenantId = null;
         if (ticket != null) {
-            ticket.setStatus("AWAITING_HUMAN");
             ticket.incrementEventSeq();
             seq = ticket.getEventSeq();
             tenantId = ticket.getTenantId();
             ticketRepository.save(ticket);
+            ticketRepository.finishRun(caseId, "AWAITING_HUMAN", null);
         }
 
         Map<String, Object> event = new HashMap<>();
@@ -192,11 +193,11 @@ public class CaseEventHandler implements EngineEventListener {
         long seq = 1L;
         UUID tenantId = null;
         if (ticket != null) {
-            ticket.setStatus("COMPLETED");
             ticket.incrementEventSeq();
             seq = ticket.getEventSeq();
             tenantId = ticket.getTenantId();
             ticketRepository.save(ticket);
+            ticketRepository.finishRun(caseId, "COMPLETED", null);
         }
 
         Map<String, Object> event = new HashMap<>();

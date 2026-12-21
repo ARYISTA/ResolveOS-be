@@ -54,7 +54,13 @@ public class OutboxPoller {
             status = "DONE";
         } catch (RuntimeException e) {
             log.error("Outbox event {} failed on attempt {}: {}", event.getId(), attempt, e.getMessage());
-            status = attempt >= OutboxRepository.MAX_ATTEMPTS ? "FAILED" : "PENDING";
+            if (attempt < OutboxRepository.MAX_ATTEMPTS) {
+                if (outboxRepository.retryLater(event.getId(), attempt, OutboxRepository.retryDelaySeconds(attempt)) == 0) {
+                    log.warn("Outbox event {}: the lease of attempt {} was lost", event.getId(), attempt);
+                }
+                return;
+            }
+            status = "FAILED";
         }
         if (outboxRepository.finish(event.getId(), attempt, status) == 0) {
             log.warn("Outbox event {}: the lease of attempt {} was lost, result {} ignored", event.getId(), attempt, status);

@@ -115,6 +115,16 @@ class RefundRecoveryTest {
     }
 
     @Test
+    void aPaidRefundIsNotReportedUnderAnotherAmount() {
+        answers.add(PaymentResult.success("ref-1"));
+        execute();
+        db.authorized = new BigDecimal("60.00");
+        assertThatThrownBy(() -> service.executeRefund(tenantId, ticketId, db.authorized, "t"))
+                .isInstanceOf(ApiException.class).hasMessageContaining("already paid");
+        assertThat(paymentKeys).hasSize(1);
+    }
+
+    @Test
     void onlyTheExactAuthorizedAmountIsPaid() {
         for (String amount : new String[]{"100.01", "99.99", "0.01"}) {
             assertThatThrownBy(() -> service.executeRefund(tenantId, ticketId, new BigDecimal(amount), "t"))

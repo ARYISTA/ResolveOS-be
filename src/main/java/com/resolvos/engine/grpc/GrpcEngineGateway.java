@@ -375,11 +375,9 @@ public class GrpcEngineGateway implements EngineGateway {
     }
 
     private void updateTicketOutcome(UUID ticketId, String status, String outcome) {
-        ticketRepository.findById(ticketId).ifPresent(ticket -> {
-            if (status != null) ticket.setStatus(status);
-            if (outcome != null) ticket.setOutcome(outcome);
-            if ("COMPLETED".equals(status)) ticket.setCompletedAt(Instant.now());
-            ticketRepository.save(ticket);
-        });
+        // Never overwrites a newer state, such as a decision a reviewer made meanwhile
+        if (ticketRepository.finishRun(ticketId, status, outcome) == 0) {
+            log.warn("Case {} is no longer PROCESSING; not moving it to {}", ticketId, status);
+        }
     }
 }

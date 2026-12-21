@@ -29,14 +29,15 @@ class OutboxPollerTest {
     }
 
     @Test
-    void returnsAFailedEventToTheQueue() {
-        OutboxEvent event = claimed(1);
+    void retriesAFailedEventOnlyAfterADelay() {
+        OutboxEvent event = claimed(2);
         doThrow(new IllegalStateException("engine down")).when(orchestrator).dispatch(event);
-        when(repository.finish(event.getId(), 1, "PENDING")).thenReturn(1);
+        when(repository.retryLater(event.getId(), 2, 10)).thenReturn(1);
 
         poller.pollAndProcess();
 
-        verify(repository).finish(event.getId(), 1, "PENDING");
+        verify(repository).retryLater(event.getId(), 2, 10);
+        verify(repository, never()).finish(any(), anyInt(), any());
         verify(orchestrator, never()).abandon(any());
     }
 

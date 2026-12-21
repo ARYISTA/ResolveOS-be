@@ -74,6 +74,7 @@ class MoneyPathIntegrityIntegrationTest extends AbstractIntegrationTest {
     void tearDown() {
         executor.shutdownNow();
         TenantContext.clear();
+        unparkEvents();
         for (String table : List.of("refunds", "audit_logs", "outbox_events")) {
             jdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenantId);
         }
@@ -196,6 +197,7 @@ class MoneyPathIntegrityIntegrationTest extends AbstractIntegrationTest {
     @Test
     @DisplayName("Simultaneous pollers never claim the same event")
     void claimsAreExclusive() throws Exception {
+        parkOtherTenantsEvents();
         List<UUID> expected = new ArrayList<>();
         for (int i = 0; i < 30; i++) expected.add(event("PENDING", 0, null));
         List<UUID> claimed = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -212,6 +214,7 @@ class MoneyPathIntegrityIntegrationTest extends AbstractIntegrationTest {
     @Test
     @DisplayName("An expired lease can be taken over, and the old holder can no longer finish the event")
     void leases() {
+        parkOtherTenantsEvents();
         event("PROCESSING", 1, "now() + interval '1 minute'");
         assertThat(claim()).as("a running event is not taken over").isEmpty();
 
@@ -230,6 +233,29 @@ class MoneyPathIntegrityIntegrationTest extends AbstractIntegrationTest {
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────────
+
+    private final List<java.util.Map<String, Object>> parked = new ArrayList<>();
+
+    /**
+     * The claim queries take any tenant's event from the shared database. Events left by other test
+     * classes are taken out of reach here and restored afterwards, so these tests see only their own.
+     */
+    private void parkOtherTenantsEvents() {
+        parked.addAll(jdbc.queryForList(
+                "SELECT id, attempts, locked_until FROM outbox_events WHERE tenant_id <> ? AND status IN ('PENDING', 'PROCESSING')", tenantId));
+        jdbc.update("""
+                UPDATE outbox_events SET attempts = attempts + 1000, locked_until = now() + interval '1 day'
+                WHERE tenant_id <> ? AND status IN ('PENDING', 'PROCESSING')
+                """, tenantId);
+    }
+
+    private void unparkEvents() {
+        for (java.util.Map<String, Object> event : parked) {
+            jdbc.update("UPDATE outbox_events SET attempts = ?, locked_until = ? WHERE id = ?",
+                    event.get("attempts"), event.get("locked_until"), event.get("id"));
+        }
+        parked.clear();
+    }
 
     private List<OutboxEvent> claim() {
         return outbox.claimNext(OutboxRepository.MAX_ATTEMPTS, OutboxRepository.LEASE_SECONDS);

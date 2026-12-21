@@ -86,10 +86,17 @@ public class RefundService {
         return payment.result();
     }
 
+    private static void requireSameAmount(RefundRow row, BigDecimal amount) {
+        if (row.amount().compareTo(amount) != 0) {
+            throw ApiException.conflict("Refund refused: " + row.amount() + " was already paid for this ticket, not " + amount);
+        }
+    }
+
     /** Returns the refund if it was already paid; otherwise leaves a PENDING row for the amount. */
     private RefundExecutionResult reserve(UUID tenantId, UUID ticketId, BigDecimal amount) {
         List<RefundRow> existing = findRow(tenantId, ticketId, "");
         if (!existing.isEmpty() && "SUCCESS".equals(existing.get(0).status())) {
+            requireSameAmount(existing.get(0), amount);
             return paid(ticketId, existing.get(0));
         }
 
@@ -106,6 +113,7 @@ public class RefundService {
 
         RefundRow row = lockRow(tenantId, ticketId);
         if ("SUCCESS".equals(row.status())) {
+            requireSameAmount(row, amount);
             return paid(ticketId, row);
         }
         if ("PENDING".equals(row.status()) && row.amount().compareTo(amount) != 0) {

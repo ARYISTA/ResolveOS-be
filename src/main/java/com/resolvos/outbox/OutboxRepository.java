@@ -53,6 +53,21 @@ public interface OutboxRepository extends JpaRepository<OutboxEvent, UUID> {
         """, nativeQuery = true)
     List<OutboxEvent> failNextAbandoned(@Param("maxAttempts") int maxAttempts);
 
+    /** Seconds before attempt n + 1 may start: 5, 10, 15 and 20, so a short engine outage does not use up all attempts. */
+    static int retryDelaySeconds(int attempt) {
+        return 5 * attempt;
+    }
+
+    /** Keeps the event claimed until the delay has passed; claimNext then takes it like an expired lease. */
+    @Transactional
+    @Modifying
+    @Query(value = """
+        UPDATE outbox_events
+        SET locked_until = now() + (:delaySeconds * interval '1 second')
+        WHERE id = :id AND status = 'PROCESSING' AND attempts = :attempt
+        """, nativeQuery = true)
+    int retryLater(@Param("id") UUID id, @Param("attempt") int attempt, @Param("delaySeconds") int delaySeconds);
+
     /** Ends a claim. Returns 0 if the lease was lost and the event now belongs to another claim. */
     @Transactional
     @Modifying

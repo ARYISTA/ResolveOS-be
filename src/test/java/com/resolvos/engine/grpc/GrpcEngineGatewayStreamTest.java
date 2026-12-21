@@ -10,7 +10,6 @@ import com.resolvos.engine.grpc.v1.ResolutionEngineGrpc;
 import com.resolvos.review.HumanReviewRepository;
 import com.resolvos.ticket.AiDecisionRepository;
 import com.resolvos.ticket.RiskAssessmentRepository;
-import com.resolvos.ticket.Ticket;
 import com.resolvos.ticket.TicketRepository;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -25,7 +24,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,7 +48,6 @@ class GrpcEngineGatewayStreamTest {
     private final EngineEventListener listener = mock(EngineEventListener.class);
     private final AiDecisionRepository decisions = mock(AiDecisionRepository.class);
     private final TicketRepository tickets = mock(TicketRepository.class);
-    private final Ticket ticket = mock(Ticket.class);
     private final CountDownLatch cancelled = new CountDownLatch(1);
     private Consumer<StreamObserver<EngineEvent>> engine;
     private Server server;
@@ -58,7 +55,6 @@ class GrpcEngineGatewayStreamTest {
 
     @BeforeEach
     void start() throws Exception {
-        when(tickets.findById(caseId)).thenReturn(Optional.of(ticket));
         server = ServerBuilder.forPort(0).addService(new ResolutionEngineGrpc.ResolutionEngineImplBase() {
             @Override
             public void resolve(com.resolvos.engine.grpc.v1.ResolveCaseRequest request, StreamObserver<EngineEvent> observer) {
@@ -83,7 +79,7 @@ class GrpcEngineGatewayStreamTest {
         };
         resolve();
         verify(listener).onNodeFailed(eq(caseId), any(), contains("ended without an outcome"));
-        verify(ticket).setStatus("FAILED");
+        verify(tickets).finishRun(caseId, "FAILED", null);
     }
 
     @Test
