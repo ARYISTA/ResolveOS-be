@@ -352,6 +352,8 @@ class GrpcAdapterIntegrationTest extends AbstractIntegrationTest {
             Ticket awaiting = ticketRepository.findById(ticketId).orElseThrow();
             assertThat(awaiting.getStatus()).isEqualTo("AWAITING_HUMAN");
 
+            // A review decision puts the case back to PROCESSING before the engine is resumed (ReviewService.decide)
+            ticketRepository.transition(ticketId, tenantId, "AWAITING_HUMAN", "PROCESSING");
             gateway.resume(new ResumeCaseRequest(tenantId, ticketId, "trc-grpc-1", "Reviewer", "APPROVED", new BigDecimal("2500.00"), "OK"), listener);
             assertThat(capturedEvents).contains("COMPLETED:HUMAN_REVIEW", "HITL_RES:APPROVED", "DONE:ALLOW");
 
