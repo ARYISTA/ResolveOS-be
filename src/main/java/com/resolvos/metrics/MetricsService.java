@@ -36,8 +36,14 @@ public class MetricsService {
                 Long.class, tenantId);
         long totalCases = totalCasesLong != null ? totalCasesLong : 0L;
 
-        Long autoResolvedLong = jdbcTemplate.queryForObject(
+        Long approvedLong = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM tickets WHERE tenant_id = ? AND status = 'COMPLETED' AND (outcome IS NULL OR (outcome != 'DENIED' AND outcome != 'HUMAN_REJECTED'))",
+                Long.class, tenantId);
+        long approved = approvedLong != null ? approvedLong : 0L;
+
+        // Only what no person decided: a completed case may also be HUMAN_APPROVED.
+        Long autoResolvedLong = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM tickets WHERE tenant_id = ? AND status = 'COMPLETED' AND outcome = 'AUTO_APPROVED'",
                 Long.class, tenantId);
         long autoResolved = autoResolvedLong != null ? autoResolvedLong : 0L;
 
@@ -60,12 +66,12 @@ public class MetricsService {
                 Double.class, tenantId);
         long avgResolutionMs = avgMsDouble != null && avgMsDouble > 0 ? Math.round(avgMsDouble) : 0L; // 0: nothing measured yet
 
-        int pctAuto = totalCases > 0 ? (int) Math.round((double) autoResolved * 100 / totalCases) : 0;
+        int pctApproved = totalCases > 0 ? (int) Math.round((double) approved * 100 / totalCases) : 0;
         int pctRej = totalCases > 0 ? (int) Math.round((double) rejected * 100 / totalCases) : 0;
         int pctEsc = totalCases > 0 ? (int) Math.round((double) escalated * 100 / totalCases) : 0;
 
         List<DashboardMetricsResponse.OutcomeCountDto> casesByOutcome = List.of(
-                new DashboardMetricsResponse.OutcomeCountDto("ALLOW", "Resolved (allow)", autoResolved, pctAuto, "var(--success)"),
+                new DashboardMetricsResponse.OutcomeCountDto("ALLOW", "Resolved (allow)", approved, pctApproved, "var(--success)"),
                 new DashboardMetricsResponse.OutcomeCountDto("DENY", "Rejected (deny)", rejected, pctRej, "var(--danger)"),
                 new DashboardMetricsResponse.OutcomeCountDto("ESCALATE", "Escalated (review)", escalated, pctEsc, "var(--warning)")
         );
