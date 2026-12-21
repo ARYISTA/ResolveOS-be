@@ -19,6 +19,7 @@ import com.resolvos.ticket.AiDecisionRepository;
 import com.resolvos.ticket.RiskAssessment;
 import com.resolvos.ticket.RiskAssessmentRepository;
 import com.resolvos.ticket.TicketRepository;
+import io.grpc.ConnectivityState;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -43,6 +44,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -58,6 +60,9 @@ public class GrpcEngineGateway implements EngineGateway {
             Metadata.Key.of("trace_id", Metadata.ASCII_STRING_MARSHALLER);
     private static final Metadata.Key<String> TENANT_ID_KEY =
             Metadata.Key.of("tenant_id", Metadata.ASCII_STRING_MARSHALLER);
+
+    /** How long a run waits for a lost connection to come back before it fails. */
+    private static final long RECONNECT_WAIT_MILLIS = 2_000;
 
     private final ManagedChannel channel;
     private final boolean ownsChannel;
@@ -181,9 +186,29 @@ public class GrpcEngineGateway implements EngineGateway {
         if (traceId != null && !traceId.isBlank()) {
             headers.put(TRACE_ID_KEY, traceId);
         }
+        reconnectIfLost();
         return ResolutionEngineGrpc.newBlockingStub(channel)
                 .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers))
                 .withDeadlineAfter(deadlineSeconds, TimeUnit.SECONDS);
+    }
+
+    /**
+     * After failed connections gRPC pauses up to two minutes before the next attempt and refuses every call
+     * meanwhile, even if the engine is back. So a run asks for an attempt now and waits briefly for it. This
+     * adds at most one attempt per run, and none while another attempt is under way.
+     */
+    private void reconnectIfLost() {
+        if (channel.getState(false) != ConnectivityState.TRANSIENT_FAILURE) {
+            return;
+        }
+        CountDownLatch changed = new CountDownLatch(1);
+        channel.notifyWhenStateChanged(ConnectivityState.TRANSIENT_FAILURE, changed::countDown);
+        channel.resetConnectBackoff();
+        try {
+            changed.await(RECONNECT_WAIT_MILLIS, TimeUnit.MILLISECONDS); // still lost: the call fails at once
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void consumeStream(UUID tenantId,

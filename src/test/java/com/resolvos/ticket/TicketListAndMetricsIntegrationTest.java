@@ -368,6 +368,25 @@ class TicketListAndMetricsIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    @DisplayName("Auto-resolved counts only cases that no person decided")
+    void autoResolvedExcludesHumanDecisions() {
+        for (String outcome : new String[]{"AUTO_APPROVED", "HUMAN_APPROVED", "HUMAN_REJECTED", "DENIED", null}) {
+            jdbc.update("""
+                    INSERT INTO tickets (id, tenant_id, case_number, customer_id, transaction_id, message, requested_amount, status, outcome, trace_id, created_at, completed_at)
+                    VALUES (?, ?, ?, ?, ?, 'm', 100.00, 'COMPLETED', ?, 'trc-mixed', now(), now())
+                    """, UUID.randomUUID(), tenantId, "CAS-MIX-" + outcome, customerId1, transactionId1, outcome);
+        }
+
+        DashboardMetricsResponse m = metricsController.getSummary(tenantId.toString(), null).getBody();
+
+        assertThat(m.totalCases()).isEqualTo(8L);
+        assertThat(m.autoResolved()).as("the case from setUp and one more").isEqualTo(2L);
+        assertThat(m.rejected()).isEqualTo(3L);
+        // The outcome chart still shows every approved case, whoever decided it.
+        assertThat(m.casesByOutcome()).filteredOn("outcome", "ALLOW").extracting("count").containsExactly(4L);
+    }
+
+    @Test
     @DisplayName("B6 Metrics summary: unauthenticated connection health check returns 200 OK")
     void testMetricsConnectionHealthCheck() {
         TenantContext.clear();
